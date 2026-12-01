@@ -79,8 +79,48 @@ pub enum FecError {
     TooFewShards { have: usize, need: usize },
 }
 
+/// Parity matrix used for audio by GFE/Sunshine (and moonlight-common-c): it
+/// replaces nanors' Cauchy rows for the fixed 4 data + 2 parity layout.
+pub const AUDIO_PARITY: [[u8; 4]; 2] = [[0x77, 0x40, 0x38, 0x0e], [0xc7, 0xa7, 0x0d, 0x6c]];
+
+/// Parity coefficient source: the nanors Cauchy matrix, or a fixed table.
+#[derive(Debug, Clone, Copy)]
+pub enum Matrix<'a> {
+    Cauchy,
+    Fixed(&'a [[u8; 4]]),
+}
+
+impl Matrix<'_> {
+    fn coef(&self, ps: usize, j: usize, i: usize) -> u8 {
+        match self {
+            Matrix::Cauchy => parity_coef(ps, j, i),
+            Matrix::Fixed(rows) => rows[j][i],
+        }
+    }
+}
+
 /// Compute parity shards. `shards.len() == ds + ps`; all shards same length.
 pub fn encode(shards: &mut [Vec<u8>], ds: usize, ps: usize) -> Result<(), FecError> {
+    encode_with(Matrix::Cauchy, shards, ds, ps)
+}
+
+/// Recover missing data shards (nanors Cauchy matrix). See [`decode_with`].
+pub fn decode(
+    shards: &mut [Vec<u8>],
+    present: &[bool],
+    ds: usize,
+    ps: usize,
+) -> Result<(), FecError> {
+    decode_with(Matrix::Cauchy, shards, present, ds, ps)
+}
+
+/// [`encode`] with an explicit parity matrix.
+pub fn encode_with(
+    m: Matrix,
+    shards: &mut [Vec<u8>],
+    ds: usize,
+    ps: usize,
+) -> Result<(), FecError> {
     if ds == 0 || ps == 0 || ds + ps > 255 || shards.len() != ds + ps {
         return Err(FecError::BadParams);
     }
@@ -88,7 +128,7 @@ pub fn encode(shards: &mut [Vec<u8>], ds: usize, ps: usize) -> Result<(), FecErr
     for (j, p) in parity.iter_mut().enumerate() {
         p.iter_mut().for_each(|b| *b = 0);
         for (i, d) in data.iter().enumerate() {
-            mul_add(p, d, parity_coef(ps, j, i));
+            mul_add(p, d, m.coef(ps, j, i));
         }
     }
     Ok(())
@@ -97,7 +137,8 @@ pub fn encode(shards: &mut [Vec<u8>], ds: usize, ps: usize) -> Result<(), FecErr
 /// Recover missing data shards in place. `present[i]` says whether shard `i`
 /// holds valid data. Missing shards must be allocated (any contents) with the
 /// same length as the others. Parity shards are not reconstructed.
-pub fn decode(
+pub fn decode_with(
+    m: Matrix,
     shards: &mut [Vec<u8>],
     present: &[bool],
     ds: usize,
@@ -127,7 +168,7 @@ pub fn decode(
         .map(|&j| {
             let mut acc = shards[ds + j].clone();
             for i in (0..ds).filter(|&i| present[i]) {
-                mul_add(&mut acc, &shards[i], parity_coef(ps, j, i));
+                mul_add(&mut acc, &shards[i], m.coef(ps, j, i));
             }
             acc
         })
@@ -135,7 +176,7 @@ pub fn decode(
     // n×n system A·x = rhs with A[r][c] = P[parity_rows[r]][missing[c]]. Gauss-Jordan.
     let mut a: Vec<Vec<u8>> = parity_rows
         .iter()
-        .map(|&j| missing.iter().map(|&m| parity_coef(ps, j, m)).collect())
+        .map(|&j| missing.iter().map(|&x| m.coef(ps, j, x)).collect())
         .collect();
     for col in 0..n {
         let pivot = (col..n)
@@ -210,6 +251,28 @@ mod tests {
             decode(&mut shards, &present, ds, ps).unwrap();
             for i in 0..ds {
                 assert_eq!(shards[i], original[i], "ds={ds} ps={ps} shard {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn audio_matrix_recovers_any_two_losses() {
+        let data: Vec<Vec<u8>> = (0..4u8)
+            .map(|i| vec![i.wrapping_mul(37).wrapping_add(5); 16])
+            .collect();
+        let mut shards = data.clone();
+        shards.resize(6, vec![0; 16]);
+        encode_with(Matrix::Fixed(&AUDIO_PARITY), &mut shards, 4, 2).unwrap();
+        for a in 0..4 {
+            for b in a + 1..6 {
+                let mut s = shards.clone();
+                let mut present = [true; 6];
+                present[a] = false;
+                present[b] = false;
+                s[a].fill(0);
+                s[b].fill(0);
+                decode_with(Matrix::Fixed(&AUDIO_PARITY), &mut s, &present, 4, 2).unwrap();
+                assert_eq!(&s[..4], &data[..], "lost {a},{b}");
             }
         }
     }

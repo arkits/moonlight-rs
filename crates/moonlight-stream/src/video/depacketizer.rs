@@ -208,7 +208,10 @@ impl Depacketizer {
             if i == 0 && info.flags & FLAG_SOF == 0 {
                 return None;
             }
+            // Each FEC block of a frame starts with SOF and its stream index skips
+            // the previous block's parity packets, so only check within a block.
             if i > 0
+                && info.flags & FLAG_SOF == 0
                 && self
                     .last_stream_packet
                     .is_some_and(|last| spi != (last + 1) & 0xFF_FFFF)

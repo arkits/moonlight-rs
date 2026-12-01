@@ -139,7 +139,15 @@ impl AudioFecQueue {
             present.push(s.is_some());
             shards.push(s.clone().unwrap_or_else(|| vec![0; size]));
         }
-        if fec::decode(&mut shards, &present, DATA_SHARDS, FEC_SHARDS).is_ok() {
+        if fec::decode_with(
+            fec::Matrix::Fixed(&fec::AUDIO_PARITY),
+            &mut shards,
+            &present,
+            DATA_SHARDS,
+            FEC_SHARDS,
+        )
+        .is_ok()
+        {
             for (i, shard) in shards.into_iter().take(DATA_SHARDS).enumerate() {
                 if block.data[i].is_none() {
                     block.data[i] = Some(shard);
@@ -232,7 +240,13 @@ mod tests {
     fn fec_pkts(base: u16, payloads: &[Vec<u8>]) -> Vec<Vec<u8>> {
         let mut shards: Vec<Vec<u8>> = payloads.to_vec();
         shards.resize(DATA_SHARDS + FEC_SHARDS, vec![0; payloads[0].len()]);
-        fec::encode(&mut shards, DATA_SHARDS, FEC_SHARDS).unwrap();
+        fec::encode_with(
+            fec::Matrix::Fixed(&fec::AUDIO_PARITY),
+            &mut shards,
+            DATA_SHARDS,
+            FEC_SHARDS,
+        )
+        .unwrap();
         (0..FEC_SHARDS)
             .map(|i| {
                 let mut p = vec![0x80, PT_FEC, 0, 0];
