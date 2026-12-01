@@ -40,18 +40,33 @@ const TOGGLES: &[(&str, &[Toggle])] = &[
 ];
 
 /// A settings row: label + description on the left, control on the right.
+/// Column width below which a row puts its control under the label.
+const STACK_BELOW: f32 = 560.;
+/// Window width from which settings use two columns.
+const TWO_COLUMNS_FROM: f32 = 1180.;
+
+thread_local! {
+    /// Rows stack (control below the label) at this render's column width.
+    static STACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn row(title: impl Into<SharedString>, hint: impl Into<SharedString>, control: AnyElement) -> AnyElement {
+    let stacked = STACKED.with(|s| s.get());
     div()
         .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(24.))
+        .when(stacked, |el| el.flex_col().items_start())
+        .when(!stacked, |el| el.items_center().justify_between())
+        .gap(px(if stacked { 10. } else { 24. }))
         .px(px(16.))
         .py(px(12.))
         .border_t_1()
         .border_color(line())
         .child(
             div()
+                // flex_1: the label takes exactly the space the control leaves, so its
+                // measured and final widths agree (otherwise it's measured wrapped and
+                // the panel keeps the extra height).
+                .when(!stacked, |el| el.flex_1())
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -59,7 +74,7 @@ fn row(title: impl Into<SharedString>, hint: impl Into<SharedString>, control: A
                 .child(div().font_weight(FontWeight::MEDIUM).child(title.into()))
                 .child(div().text_size(px(T_SM)).text_color(c(MUTED)).child(hint.into())),
         )
-        .child(div().flex_none().child(control))
+        .child(div().when(!stacked, |el| el.flex_none()).max_w_full().child(control))
         .into_any_element()
 }
 
@@ -78,11 +93,20 @@ fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
 }
 
 impl MoonlightApp {
-    pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_settings(&mut self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        // Layout: two columns on wide windows, one centred column otherwise; rows
+        // stack their controls under the label when the column gets narrow.
+        const PAD: f32 = 24.;
+        const COL_GAP: f32 = 20.;
+        let two_columns = width >= TWO_COLUMNS_FROM;
+        let content = (width - PAD * 2.).max(0.);
+        let column = if two_columns { ((content.min(1400.) - COL_GAP) / 2.).max(0.) } else { content.min(820.) };
+        STACKED.with(|s| s.set(column < STACK_BELOW));
         let s = self.settings.clone();
         let auto_bitrate = StreamConfig::default_bitrate(s.width, s.height, s.fps);
 
-        let seg = |items: Vec<AnyElement>| segmented(items).into_any_element();
+        let stacked = column < STACK_BELOW;
+        let seg = |items: Vec<AnyElement>| segmented(items, stacked).into_any_element();
         let resolution = RESOLUTIONS
             .iter()
             .map(|&(w, h, label)| {
@@ -214,22 +238,24 @@ impl MoonlightApp {
             .collect(),
         );
 
+        let column_div = || div().flex_1().min_w_0().flex().flex_col().gap(px(22.));
+        let left = column_div().child(enter(video, "settings-video", 0)).child(enter(io, "settings-io", 30));
+        let right = column_div()
+            .children(toggles.into_iter().enumerate().map(|(i, p)| enter(p, ("settings-panel", i), 60 + i as u64 * 30)))
+            .when(cfg!(target_os = "macos"), |el| el.child(enter(network, "settings-network", 150)));
+
         div()
             .id("settings-scroll")
             .size_full()
             .overflow_y_scroll()
-            .px(px(24.))
+            .px(px(PAD))
             .py(px(20.))
-            .child(
-                div()
-                    .max_w(px(780.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(22.))
-                    .child(enter(video, "settings-video", 0))
-                    .child(enter(io, "settings-io", 30))
-                    .children(toggles.into_iter().enumerate().map(|(i, p)| enter(p, ("settings-panel", i), 60 + i as u64 * 30)))
-                    .when(cfg!(target_os = "macos"), |el| el.child(enter(network, "settings-network", 150))),
-            )
+            .flex()
+            .justify_center()
+            .child(if two_columns {
+                div().w_full().max_w(px(1400.)).flex().items_start().gap(px(COL_GAP)).child(left).child(right)
+            } else {
+                div().w_full().max_w(px(820.)).flex().flex_col().gap(px(22.)).child(left).child(right)
+            })
     }
 }

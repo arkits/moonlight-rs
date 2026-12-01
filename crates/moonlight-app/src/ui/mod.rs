@@ -24,7 +24,7 @@ impl Render for MoonlightApp {
         let body = match self.screen.clone() {
             Screen::Hosts => self.render_hosts(width, cx).into_any_element(),
             Screen::Apps { uuid } => self.render_apps(&uuid, width, cx).into_any_element(),
-            Screen::Settings => self.render_settings(cx).into_any_element(),
+            Screen::Settings => self.render_settings(width, cx).into_any_element(),
             Screen::Stream => div().into_any_element(),
         };
         let footer = self.render_footer();
@@ -77,6 +77,10 @@ impl Render for MoonlightApp {
 
 impl MoonlightApp {
     fn root_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Screenshot / automation windows float over other apps: never act on stray keys.
+        if std::env::var_os("MOONLIGHT_FLOATING").is_some() {
+            return;
+        }
         if self.modal.is_some() {
             if ev.keystroke.key == "escape" {
                 self.modal = None;

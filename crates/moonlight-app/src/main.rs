@@ -55,11 +55,14 @@ fn main() {
                             appears_transparent: cfg!(target_os = "macos"),
                             traffic_light_position: Some(point(px(14.), px(14.))),
                         }),
-                        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                            None,
-                            size(px(1180.), px(760.)),
-                            cx,
-                        ))),
+                        // MOONLIGHT_WINDOW_SIZE=WxH overrides the initial size (screenshots / testing).
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, {
+                            let (w, h) = std::env::var("MOONLIGHT_WINDOW_SIZE")
+                                .ok()
+                                .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))))
+                                .unwrap_or((1180., 760.));
+                            size(px(w), px(h))
+                        }, cx))),
                         app_id: Some("com.moonlight-rs.Moonlight".into()),
                         // Screenshots / automation: float above other windows without taking focus.
                         kind: if std::env::var_os("MOONLIGHT_FLOATING").is_some() { gpui::WindowKind::PopUp } else { gpui::WindowKind::Normal },

@@ -1018,7 +1018,7 @@ impl MoonlightApp {
 
     /// Start controller navigation for the library (idempotent; off while streaming).
     pub(crate) fn ensure_menu_pad(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu_pad.is_some() || self.stream.is_some() {
+        if self.menu_pad.is_some() || self.stream.is_some() || std::env::var_os("MOONLIGHT_FLOATING").is_some() {
             return;
         }
         let (tx, mut rx) = futures::channel::mpsc::unbounded();

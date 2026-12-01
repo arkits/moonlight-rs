@@ -321,9 +321,11 @@ pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, selecte
         .child(label.into())
 }
 
-/// A row of segments in a recessed track.
-pub fn segmented(children: Vec<AnyElement>) -> impl IntoElement {
-    div().flex().flex_wrap().gap(px(2.)).p(px(2.)).rounded(px(R_MD)).bg(c(BG)).border_1().border_color(line()).children(children)
+/// A row of segments in a recessed track. `wrap` lets it break onto more lines
+/// (only when it has a constrained width: wrapping makes the layout reserve
+/// height for the wrapped case).
+pub fn segmented(children: Vec<AnyElement>, wrap: bool) -> impl IntoElement {
+    div().flex().when(wrap, |el| el.flex_wrap()).gap(px(2.)).p(px(2.)).rounded(px(R_MD)).bg(c(BG)).border_1().border_color(line()).children(children)
 }
 
 /// A computer drawn with two rectangles (no emoji: they ignore the palette).
