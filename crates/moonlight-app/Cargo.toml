@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 moonlight-client.workspace = true
 moonlight-stream.workspace = true
-gilrs.workspace = true
+sdl3-sys.workspace = true
 crossbeam-channel.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true

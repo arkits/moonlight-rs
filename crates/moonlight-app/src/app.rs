@@ -811,7 +811,14 @@ impl MoonlightApp {
                             low_freq,
                             high_freq,
                         } => {
-                            tracing::debug!(controller, low_freq, high_freq, "rumble");
+                            if let Some(pads) = this.stream.as_ref().and_then(|s| s.gamepads.as_ref()) {
+                                pads.rumble(controller, low_freq, high_freq);
+                            }
+                        }
+                        SessionEvent::RumbleTriggers { controller, left, right } => {
+                            if let Some(pads) = this.stream.as_ref().and_then(|s| s.gamepads.as_ref()) {
+                                pads.rumble_triggers(controller, left, right);
+                            }
                         }
                         other => tracing::debug!(?other, "session event"),
                     })

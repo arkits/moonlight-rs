@@ -39,7 +39,8 @@ audiopus_sys = "0.2"
 cpal = "0.15"
 core-foundation = "0.10"
 core-video = { version = "0.5.2", features = ["metal"] }
-gilrs = "0.11"
+# Gamepads: SDL3 (built from source, statically linked) — rumble + controller DB on every platform.
+sdl3-sys = { version = "0.7", default-features = false, features = ["build-from-source-static"] }
 socket2 = "0.5"
 
 # Networking

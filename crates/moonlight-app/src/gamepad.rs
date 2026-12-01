@@ -1,30 +1,54 @@
-//! Gamepads via gilrs → GameStream multi-controller packets.
+//! Gamepads via SDL3 → GameStream multi-controller packets, and host rumble →
+//! controller motors. SDL is what moonlight-qt uses too: it has the community
+//! controller database and drives rumble on macOS, Windows and Linux.
+//!
+//! All SDL calls happen on one dedicated thread; the session talks to it
+//! through a channel.
 
-use std::collections::HashMap;
+use std::ffi::CStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gilrs::{Axis, Button, EventType, Gilrs};
+use crossbeam_channel::{Receiver, Sender};
 use moonlight_stream::InputSender;
 use moonlight_stream::input::{ControllerType, GamepadState, buttons};
+use sdl3_sys::everything::*;
+
+const MAX_PADS: usize = 16;
+/// Rumble is (re)issued with this duration; the host sends a zero update to stop it.
+const RUMBLE_MS: u32 = 30_000;
+
+#[derive(Debug, Clone, Copy)]
+enum Command {
+    Rumble { slot: u16, low: u16, high: u16 },
+    RumbleTriggers { slot: u16, left: u16, right: u16 },
+}
 
 pub struct GamepadPoller {
     stop: Arc<AtomicBool>,
+    tx: Sender<Command>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl GamepadPoller {
     pub fn start(input: InputSender) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = crossbeam_channel::unbounded();
         let thread = {
             let stop = stop.clone();
-            std::thread::Builder::new()
-                .name("ml-gamepad".into())
-                .spawn(move || run(input, &stop))
-                .ok()
+            std::thread::Builder::new().name("ml-gamepad".into()).spawn(move || run(input, rx, &stop)).ok()
         };
-        Self { stop, thread }
+        Self { stop, tx, thread }
+    }
+
+    /// Host rumble request (`controller` = GameStream slot).
+    pub fn rumble(&self, controller: u16, low: u16, high: u16) {
+        let _ = self.tx.send(Command::Rumble { slot: controller, low, high });
+    }
+
+    pub fn rumble_triggers(&self, controller: u16, left: u16, right: u16) {
+        let _ = self.tx.send(Command::RumbleTriggers { slot: controller, left, right });
     }
 }
 
@@ -37,135 +61,161 @@ impl Drop for GamepadPoller {
     }
 }
 
-fn button_bit(b: Button) -> u32 {
-    match b {
-        Button::South => buttons::A,
-        Button::East => buttons::B,
-        Button::West => buttons::X,
-        Button::North => buttons::Y,
-        Button::LeftTrigger => buttons::LB,
-        Button::RightTrigger => buttons::RB,
-        Button::Select => buttons::BACK,
-        Button::Start => buttons::START,
-        Button::Mode => buttons::HOME,
-        Button::LeftThumb => buttons::LS_CLK,
-        Button::RightThumb => buttons::RS_CLK,
-        Button::DPadUp => buttons::UP,
-        Button::DPadDown => buttons::DOWN,
-        Button::DPadLeft => buttons::LEFT,
-        Button::DPadRight => buttons::RIGHT,
-        _ => 0,
+const BUTTON_MAP: &[(SDL_GamepadButton, u32)] = &[
+    (SDL_GAMEPAD_BUTTON_SOUTH, buttons::A),
+    (SDL_GAMEPAD_BUTTON_EAST, buttons::B),
+    (SDL_GAMEPAD_BUTTON_WEST, buttons::X),
+    (SDL_GAMEPAD_BUTTON_NORTH, buttons::Y),
+    (SDL_GAMEPAD_BUTTON_BACK, buttons::BACK),
+    (SDL_GAMEPAD_BUTTON_GUIDE, buttons::HOME),
+    (SDL_GAMEPAD_BUTTON_START, buttons::START),
+    (SDL_GAMEPAD_BUTTON_LEFT_STICK, buttons::LS_CLK),
+    (SDL_GAMEPAD_BUTTON_RIGHT_STICK, buttons::RS_CLK),
+    (SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, buttons::LB),
+    (SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, buttons::RB),
+    (SDL_GAMEPAD_BUTTON_DPAD_UP, buttons::UP),
+    (SDL_GAMEPAD_BUTTON_DPAD_DOWN, buttons::DOWN),
+    (SDL_GAMEPAD_BUTTON_DPAD_LEFT, buttons::LEFT),
+    (SDL_GAMEPAD_BUTTON_DPAD_RIGHT, buttons::RIGHT),
+    (SDL_GAMEPAD_BUTTON_MISC1, buttons::MISC),
+    (SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, buttons::PADDLE1),
+    (SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, buttons::PADDLE2),
+    (SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, buttons::PADDLE3),
+    (SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, buttons::PADDLE4),
+    (SDL_GAMEPAD_BUTTON_TOUCHPAD, buttons::TOUCHPAD),
+];
+
+struct Pad {
+    handle: *mut SDL_Gamepad,
+    id: SDL_JoystickID,
+    state: GamepadState,
+}
+
+fn sdl_error() -> String {
+    unsafe { CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned() }
+}
+
+fn controller_type(pad: *mut SDL_Gamepad) -> ControllerType {
+    let t = unsafe { SDL_GetGamepadType(pad) };
+    if t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5 {
+        ControllerType::PlayStation
+    } else if t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO
+        || t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
+        || t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
+        || t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR
+    {
+        ControllerType::Nintendo
+    } else if t == SDL_GAMEPAD_TYPE_XBOX360 || t == SDL_GAMEPAD_TYPE_XBOXONE {
+        ControllerType::Xbox
+    } else {
+        ControllerType::Unknown
     }
 }
 
-fn axis_i16(v: f32) -> i16 {
-    (v.clamp(-1.0, 1.0) * 32767.0) as i16
+fn read_state(pad: *mut SDL_Gamepad) -> GamepadState {
+    unsafe {
+        let mut b = 0u32;
+        for (sdl, bit) in BUTTON_MAP {
+            if SDL_GetGamepadButton(pad, *sdl) {
+                b |= bit;
+            }
+        }
+        let axis = |a| SDL_GetGamepadAxis(pad, a);
+        // SDL: +Y is down; GameStream (XInput): +Y is up.
+        let flip = |v: i16| (-(v as i32)).clamp(-32768, 32767) as i16;
+        let trigger = |v: i16| ((v.max(0) as u32 * 255) / 32767) as u8;
+        GamepadState {
+            buttons: b,
+            left_trigger: trigger(axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER)),
+            right_trigger: trigger(axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)),
+            left_x: axis(SDL_GAMEPAD_AXIS_LEFTX),
+            left_y: flip(axis(SDL_GAMEPAD_AXIS_LEFTY)),
+            right_x: axis(SDL_GAMEPAD_AXIS_RIGHTX),
+            right_y: flip(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
+        }
+    }
 }
 
-fn run(input: InputSender, stop: &AtomicBool) {
-    let mut gilrs = match Gilrs::new() {
-        Ok(g) => g,
-        Err(e) => {
-            tracing::warn!("gamepad support unavailable: {e}");
+fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool) {
+    unsafe {
+        // We never create SDL windows, so SDL must not wait for "focus" to report input.
+        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, c"1".as_ptr());
+        if !SDL_Init(SDL_INIT_GAMEPAD) {
+            tracing::warn!("gamepad support unavailable: {}", sdl_error());
             return;
         }
-    };
-    // gilrs id → (controller slot, state)
-    let mut pads: HashMap<gilrs::GamepadId, (u8, GamepadState)> = HashMap::new();
-    let mask = |pads: &HashMap<gilrs::GamepadId, (u8, GamepadState)>| {
-        pads.values().fold(0u16, |m, (i, _)| m | (1 << i))
-    };
-    let free_slot = |pads: &HashMap<gilrs::GamepadId, (u8, GamepadState)>| {
-        (0..16u8).find(|s| !pads.values().any(|(i, _)| i == s))
-    };
-
-    let add = |pads: &mut HashMap<gilrs::GamepadId, (u8, GamepadState)>,
-               id: gilrs::GamepadId,
-               gilrs: &Gilrs| {
-        if pads.contains_key(&id) {
-            return;
-        }
-        let Some(slot) = free_slot(pads) else { return };
-        pads.insert(id, (slot, GamepadState::default()));
-        let name = gilrs.gamepad(id).name().to_lowercase();
-        let kind = if name.contains("dualsense")
-            || name.contains("dualshock")
-            || name.contains("playstation")
-        {
-            ControllerType::PlayStation
-        } else if name.contains("nintendo") || name.contains("switch") || name.contains("joy-con") {
-            ControllerType::Nintendo
-        } else {
-            ControllerType::Xbox
-        };
-        tracing::info!(slot, name, ?kind, "gamepad connected");
-        input.controller_arrival(slot, mask(pads), kind, 0x000F_F7FF | buttons::MISC, 0x01);
-    };
-    for (id, _) in gilrs.gamepads() {
-        add(&mut pads, id, &gilrs);
     }
+    let mut pads: [Option<Pad>; MAX_PADS] = Default::default();
+    let mask = |pads: &[Option<Pad>; MAX_PADS]| pads.iter().enumerate().fold(0u16, |m, (i, p)| if p.is_some() { m | (1 << i) } else { m });
 
     while !stop.load(Ordering::Relaxed) {
-        let mut dirty: Vec<gilrs::GamepadId> = Vec::new();
-        while let Some(ev) = gilrs.next_event() {
-            match ev.event {
-                EventType::Connected => add(&mut pads, ev.id, &gilrs),
-                EventType::Disconnected => {
-                    if let Some((slot, _)) = pads.remove(&ev.id) {
+        unsafe {
+            let mut ev: SDL_Event = std::mem::zeroed();
+            while SDL_PollEvent(&mut ev) {
+                let kind = SDL_EventType(ev.r#type);
+                if kind == SDL_EVENT_GAMEPAD_ADDED {
+                    let id = ev.gdevice.which;
+                    if pads.iter().flatten().any(|p| p.id == id) {
+                        continue;
+                    }
+                    let Some(slot) = pads.iter().position(Option::is_none) else { continue };
+                    let handle = SDL_OpenGamepad(id);
+                    if handle.is_null() {
+                        tracing::warn!("could not open gamepad: {}", sdl_error());
+                        continue;
+                    }
+                    let name = CStr::from_ptr(SDL_GetGamepadName(handle)).to_string_lossy().into_owned();
+                    let kind = controller_type(handle);
+                    pads[slot] = Some(Pad { handle, id, state: GamepadState::default() });
+                    tracing::info!(slot, name, ?kind, "gamepad connected");
+                    // Capabilities: analog triggers + rumble (+ trigger rumble on Xbox One/Series).
+                    let caps = 0x01 | 0x02 | if kind == ControllerType::Xbox { 0x04 } else { 0 };
+                    input.controller_arrival(slot as u8, mask(&pads), kind, 0x000F_F7FF | buttons::MISC | buttons::TOUCHPAD, caps);
+                } else if kind == SDL_EVENT_GAMEPAD_REMOVED {
+                    let id = ev.gdevice.which;
+                    if let Some(slot) = pads.iter().position(|p| p.as_ref().is_some_and(|p| p.id == id)) {
+                        let pad = pads[slot].take().unwrap();
+                        SDL_CloseGamepad(pad.handle);
                         tracing::info!(slot, "gamepad disconnected");
-                        input.controller(slot, mask(&pads), &GamepadState::default());
+                        input.controller(slot as u8, mask(&pads), &GamepadState::default());
                     }
                 }
-                EventType::ButtonPressed(b, _) | EventType::ButtonReleased(b, _) => {
-                    let pressed = matches!(ev.event, EventType::ButtonPressed(..));
-                    if let Some((_, s)) = pads.get_mut(&ev.id) {
-                        let bit = button_bit(b);
-                        if bit != 0 {
-                            if pressed {
-                                s.buttons |= bit
-                            } else {
-                                s.buttons &= !bit
-                            }
-                            dirty.push(ev.id);
+            }
+
+            while let Ok(cmd) = rx.try_recv() {
+                match cmd {
+                    Command::Rumble { slot, low, high } => {
+                        if let Some(Some(p)) = pads.get(slot as usize) {
+                            SDL_RumbleGamepad(p.handle, low, high, if low == 0 && high == 0 { 0 } else { RUMBLE_MS });
+                        }
+                    }
+                    Command::RumbleTriggers { slot, left, right } => {
+                        if let Some(Some(p)) = pads.get(slot as usize) {
+                            SDL_RumbleGamepadTriggers(p.handle, left, right, if left == 0 && right == 0 { 0 } else { RUMBLE_MS });
                         }
                     }
                 }
-                EventType::ButtonChanged(b, v, _) => {
-                    if let Some((_, s)) = pads.get_mut(&ev.id) {
-                        match b {
-                            Button::LeftTrigger2 => {
-                                s.left_trigger = (v.clamp(0.0, 1.0) * 255.0) as u8
-                            }
-                            Button::RightTrigger2 => {
-                                s.right_trigger = (v.clamp(0.0, 1.0) * 255.0) as u8
-                            }
-                            _ => continue,
-                        }
-                        dirty.push(ev.id);
-                    }
+            }
+
+            let m = mask(&pads);
+            for (slot, pad) in pads.iter_mut().enumerate() {
+                let Some(pad) = pad else { continue };
+                let s = read_state(pad.handle);
+                if s != pad.state {
+                    pad.state = s;
+                    input.controller(slot as u8, m, &s);
                 }
-                EventType::AxisChanged(a, v, _) => {
-                    if let Some((_, s)) = pads.get_mut(&ev.id) {
-                        match a {
-                            Axis::LeftStickX => s.left_x = axis_i16(v),
-                            Axis::LeftStickY => s.left_y = axis_i16(v),
-                            Axis::RightStickX => s.right_x = axis_i16(v),
-                            Axis::RightStickY => s.right_y = axis_i16(v),
-                            _ => continue,
-                        }
-                        dirty.push(ev.id);
-                    }
-                }
-                _ => {}
             }
         }
-        dirty.dedup();
-        let m = mask(&pads);
-        for id in dirty {
-            if let Some((slot, s)) = pads.get(&id) {
-                input.controller(*slot, m, s);
-            }
+        // ~1 kHz polling: well under a frame of added input latency.
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    unsafe {
+        for p in pads.iter_mut().filter_map(Option::take) {
+            SDL_RumbleGamepad(p.handle, 0, 0, 0);
+            SDL_CloseGamepad(p.handle);
         }
-        std::thread::sleep(Duration::from_millis(2));
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     }
 }

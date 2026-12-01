@@ -41,7 +41,7 @@ pub struct ActiveStream {
     pub started: Instant,
     mods: Modifiers,
     scroll_accum: f32,
-    _gamepads: Option<GamepadPoller>,
+    pub gamepads: Option<GamepadPoller>,
     stats: StatsSampler,
 }
 
@@ -94,7 +94,7 @@ impl ActiveStream {
             started: Instant::now(),
             mods: Modifiers::default(),
             scroll_accum: 0.0,
-            _gamepads: gamepads,
+            gamepads,
             stats: StatsSampler::default(),
         }
     }
