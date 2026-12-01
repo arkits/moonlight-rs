@@ -1,0 +1,26 @@
+[package]
+name = "moonlight-client"
+description = "Moonlight client backend: host discovery, pairing, app list, launch (NvHTTP over pinned mutual TLS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+moonlight-common.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+mdns-sd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+hex.workspace = true
+roxmltree.workspace = true
+directories.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros"] }

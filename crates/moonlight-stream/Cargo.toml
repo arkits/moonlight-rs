@@ -1,0 +1,31 @@
+[package]
+name = "moonlight-stream"
+description = "Streaming engine: RTSP handshake, ENet control, video/audio RTP with FEC, input, decode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+moonlight-common.workspace = true
+aes.workspace = true
+aes-gcm.workspace = true
+cbc.workspace = true
+rusty_enet.workspace = true
+crossbeam-channel.workspace = true
+audiopus_sys.workspace = true
+cpal.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rand.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation.workspace = true
+core-video.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+moonlight-client.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true

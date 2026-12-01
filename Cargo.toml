@@ -1,0 +1,76 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.95"
+
+[workspace.dependencies]
+moonlight-common = { path = "crates/moonlight-common" }
+moonlight-client = { path = "crates/moonlight-client" }
+moonlight-stream = { path = "crates/moonlight-stream" }
+
+# UI — gpuikit builds against gpui-unofficial; the app must use the same gpui.
+gpui = { package = "gpui-unofficial", version = "~1.14.2" }
+gpui_platform = { package = "gpui-platform-gpui-unofficial", version = "~1.14.2", features = ["font-kit"] }
+gpuikit = "0.9"
+
+# Crypto / TLS
+aes = "0.8"
+rsa = { version = "0.9", features = ["sha2"] }
+sha1 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
+rand = "0.8"
+rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
+x509-parser = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+
+aes-gcm = "0.10"
+cbc = "0.1"
+
+# Streaming
+rusty_enet = "0.4"
+crossbeam-channel = "0.5"
+audiopus_sys = "0.2"
+cpal = "0.15"
+core-foundation = "0.10"
+core-video = { version = "0.5.2", features = ["metal"] }
+gilrs = "0.11"
+socket2 = "0.5"
+
+# Networking
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots-no-provider"] }
+mdns-sd = "0.22"
+
+# Misc
+anyhow = "1"
+thiserror = "2"
+hex = "0.4"
+roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+directories = "6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+bitflags = { version = "2", features = ["serde"] }
+futures = "0.3"
+
+[profile.dev]
+# Keep our own crates fast to compile...
+opt-level = 0
+
+[profile.dev.package."*"]
+# ...but optimize dependencies: RSA keygen / bigint math and gpui are painfully slow at -O0.
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+debug = "line-tables-only"

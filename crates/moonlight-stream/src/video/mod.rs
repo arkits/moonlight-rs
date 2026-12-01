@@ -1,0 +1,283 @@
+//! Video stream: UDP receive → (decrypt) → FEC queue → depacketize → decode.
+//!
+//! Threads:
+//! - `ml-video-ping`: keeps the host's NAT mapping / client address fresh.
+//! - `ml-video-recv`: socket → queue → depacketizer, hands AUs to the decoder thread.
+//! - `ml-video-dec`: feeds the platform decoder, so a slow decode never stalls
+//!   the socket (which would overflow the kernel buffer and lose packets).
+
+pub mod depacketizer;
+pub mod queue;
+
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, Sender, TrySendError};
+use moonlight_common::stream_config::VideoFormats;
+
+use crate::control::ControlHandle;
+use crate::crypto::StreamCipher;
+use crate::handshake::{Negotiated, SS_ENC_VIDEO};
+use crate::session::{SessionEvent, TerminationReason};
+use crate::{Result, udp};
+pub use depacketizer::AccessUnit;
+use depacketizer::{DepacketizeResult, Depacketizer};
+use queue::{AddResult, VideoQueue};
+
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+const SOCKET_BUFFER: usize = 8 * 1024 * 1024;
+
+/// Platform video decoder.
+pub trait VideoDecoder: Send + 'static {
+    /// Called once before the first frame.
+    fn setup(&mut self, format: VideoFormats, width: u32, height: u32, fps: u32) -> Result<()>;
+    /// Decode one access unit. Return `false` to request an IDR frame (decoder error).
+    fn decode(&mut self, au: &AccessUnit) -> bool;
+}
+
+#[derive(Default)]
+pub struct VideoStats {
+    pub frames_received: AtomicU64,
+    pub frames_decoded: AtomicU64,
+    pub frames_dropped: AtomicU64,
+    pub bytes_received: AtomicU64,
+    pub packets_recovered: AtomicU64,
+    pub frames_lost: AtomicU64,
+    /// Sum of network+queue latency (µs) for decoded frames, for averaging.
+    pub decode_time_us_total: AtomicU64,
+    pub host_latency_100us_total: AtomicU64,
+}
+
+pub struct VideoStream {
+    pub threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn start(
+    host: IpAddr,
+    neg: &Negotiated,
+    key: [u8; 16],
+    mut decoder: Box<dyn VideoDecoder>,
+    width: u32,
+    height: u32,
+    fps: u32,
+    control: ControlHandle,
+    events: Sender<SessionEvent>,
+    stop: Arc<AtomicBool>,
+    stats: Arc<VideoStats>,
+    saw_video: Arc<AtomicBool>,
+) -> Result<VideoStream> {
+    decoder.setup(neg.video_format, width, height, fps)?;
+    let socket = udp::bind(host, SOCKET_BUFFER)?;
+    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+    let remote = SocketAddr::new(host, neg.video_port);
+
+    let ping = udp::start_pinger(
+        "ml-video-ping",
+        socket.try_clone()?,
+        remote,
+        neg.video_ping,
+        stop.clone(),
+    )?;
+
+    let (au_tx, au_rx) = crossbeam_channel::bounded::<AccessUnit>(16);
+    let dec_thread = {
+        let control = control.clone();
+        let stop = stop.clone();
+        let stats = stats.clone();
+        std::thread::Builder::new()
+            .name("ml-video-dec".into())
+            .spawn(move || decode_loop(decoder, au_rx, control, stop, stats))?
+    };
+
+    let encrypted = neg.encryption & SS_ENC_VIDEO != 0;
+    let recv_thread = {
+        let packet_size = neg.packet_size as usize;
+        let format = neg.video_format;
+        let version = neg.app_version;
+        std::thread::Builder::new()
+            .name("ml-video-recv".into())
+            .spawn(move || {
+                let cipher = encrypted.then(|| StreamCipher::new(key));
+                if let Err(reason) = recv_loop(
+                    socket,
+                    packet_size,
+                    format,
+                    version,
+                    cipher,
+                    au_tx,
+                    control,
+                    &stop,
+                    &stats,
+                    &saw_video,
+                )
+                    && !stop.load(Ordering::Relaxed) {
+                        let _ = events.send(SessionEvent::Terminated(reason));
+                    }
+            })?
+    };
+    Ok(VideoStream {
+        threads: vec![ping, recv_thread, dec_thread],
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recv_loop(
+    socket: UdpSocket,
+    packet_size: usize,
+    format: VideoFormats,
+    version: crate::handshake::AppVersion,
+    cipher: Option<StreamCipher>,
+    au_tx: Sender<AccessUnit>,
+    control: ControlHandle,
+    stop: &AtomicBool,
+    stats: &VideoStats,
+    saw_video: &AtomicBool,
+) -> std::result::Result<(), TerminationReason> {
+    let mut queue = VideoQueue::new(packet_size);
+    let mut depack = Depacketizer::new(format, version);
+    let recv_len = queue.shard_len() + 64 + if cipher.is_some() { 32 } else { 0 };
+    let mut enc_buf = vec![0u8; recv_len];
+    let started = std::time::Instant::now();
+    let mut got_data = false;
+    let mut got_frame = false;
+    let mut last_idr_request = std::time::Instant::now() - Duration::from_secs(1);
+
+    while !stop.load(Ordering::Relaxed) {
+        let mut buf = queue.take_buffer();
+        buf.resize(recv_len, 0);
+        let n = match &cipher {
+            None => match socket.recv(&mut buf) {
+                Ok(n) => n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    queue.recycle(buf);
+                    if !got_frame && started.elapsed() > FIRST_FRAME_TIMEOUT {
+                        return Err(if got_data {
+                            TerminationReason::NoVideoFrame
+                        } else {
+                            TerminationReason::NoVideoTraffic
+                        });
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    tracing::error!("video socket: {e}");
+                    return Err(TerminationReason::ConnectionLost);
+                }
+            },
+            Some(c) => match socket.recv(&mut enc_buf) {
+                Ok(n) if n > 32 => {
+                    // iv[12] ‖ LE32 frameNumber ‖ tag[16] ‖ ciphertext
+                    let (hdr, body) = enc_buf[..n].split_at_mut(32);
+                    if !c.open(&hdr[..12], &hdr[16..32], body) {
+                        queue.recycle(buf);
+                        continue;
+                    }
+                    buf[..body.len()].copy_from_slice(body);
+                    body.len()
+                }
+                Ok(_) => {
+                    queue.recycle(buf);
+                    continue;
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    queue.recycle(buf);
+                    if !got_frame && started.elapsed() > FIRST_FRAME_TIMEOUT {
+                        return Err(TerminationReason::NoVideoTraffic);
+                    }
+                    continue;
+                }
+                Err(_) => return Err(TerminationReason::ConnectionLost),
+            },
+        };
+        buf.truncate(n);
+        got_data = true;
+        stats.bytes_received.fetch_add(n as u64, Ordering::Relaxed);
+
+        let AddResult::Frame(frame) = queue.add_packet(buf) else {
+            continue;
+        };
+        let lost = std::mem::take(&mut queue.lost_frame_pending);
+        stats
+            .packets_recovered
+            .store(queue.stats.packets_recovered, Ordering::Relaxed);
+        stats
+            .frames_lost
+            .store(queue.stats.frames_lost, Ordering::Relaxed);
+        let result = depack.process(&frame, lost);
+        for p in frame.packets {
+            queue.recycle(p);
+        }
+        match result {
+            DepacketizeResult::Frame(au) => {
+                got_frame = true;
+                saw_video.store(true, Ordering::Relaxed);
+                stats.frames_received.fetch_add(1, Ordering::Relaxed);
+                if let Some(l) = au.host_latency_100us {
+                    stats
+                        .host_latency_100us_total
+                        .fetch_add(l as u64, Ordering::Relaxed);
+                }
+                match au_tx.try_send(au) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(_)) => {
+                        // Decoder is behind: dropping breaks the reference chain, so resync.
+                        stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
+                        depack.require_idr();
+                        control.request_idr();
+                    }
+                    Err(TrySendError::Disconnected(_)) => return Ok(()),
+                }
+            }
+            DepacketizeResult::NeedIdr => {
+                stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
+                if last_idr_request.elapsed() > Duration::from_millis(100) {
+                    control.request_idr();
+                    last_idr_request = std::time::Instant::now();
+                }
+            }
+            DepacketizeResult::Dropped => {}
+        }
+    }
+    Ok(())
+}
+
+fn decode_loop(
+    mut decoder: Box<dyn VideoDecoder>,
+    rx: Receiver<AccessUnit>,
+    control: ControlHandle,
+    stop: Arc<AtomicBool>,
+    stats: Arc<VideoStats>,
+) {
+    while !stop.load(Ordering::Relaxed) {
+        let Ok(au) = rx.recv_timeout(Duration::from_millis(100)) else {
+            continue;
+        };
+        let ok = decoder.decode(&au);
+        if ok {
+            stats.frames_decoded.fetch_add(1, Ordering::Relaxed);
+            stats.decode_time_us_total.fetch_add(
+                au.receive_time.elapsed().as_micros() as u64,
+                Ordering::Relaxed,
+            );
+        } else {
+            tracing::warn!(
+                frame = au.frame_index,
+                "decoder rejected frame; requesting IDR"
+            );
+            control.request_idr();
+        }
+    }
+}

@@ -1,0 +1,32 @@
+[package]
+name = "moonlight-app"
+description = "Moonlight game streaming client — gpui desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "moonlight"
+path = "src/main.rs"
+
+[dependencies]
+moonlight-client.workspace = true
+moonlight-stream.workspace = true
+gilrs.workspace = true
+crossbeam-channel.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+gpuikit.workspace = true
+tokio.workspace = true
+futures.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+# Compile Metal shaders at runtime so macOS builds don't need Xcode's Metal
+# toolchain (`xcodebuild -downloadComponent MetalToolchain`). Disable for
+# release builds on a machine that has it.
+default = ["runtime_shaders"]
+runtime_shaders = ["gpuikit/runtime_shaders"]

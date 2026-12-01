@@ -1,0 +1,21 @@
+[package]
+name = "moonlight-common"
+description = "GameStream/Sunshine protocol types and sans-IO state machines shared by the Moonlight client and (future) host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aes.workspace = true
+rsa.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+x509-parser.workspace = true
+hex.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+bitflags.workspace = true

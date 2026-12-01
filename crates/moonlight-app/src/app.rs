@@ -1,0 +1,952 @@
+//! Root view: owns all client state and drives the backend.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    AppContext, Context, Entity, Focusable, Image, ImageFormat, SharedString, Subscription, Task,
+    Window,
+};
+use gpuikit::input::{InputState, InputStateEvent, SubmitOn};
+use moonlight_client::common::Identity;
+use moonlight_client::common::pairing::generate_pin;
+use moonlight_client::common::stream_config::StreamConfig;
+use moonlight_client::common::xml::{App as HostApp, ServerInfo};
+use moonlight_client::discovery::Discovery;
+use moonlight_client::store::{SavedHost, Settings, State, Store};
+use moonlight_client::{HostAddress, LaunchVerb, NvHttp};
+
+use crate::model::{HostEntry, HostStatus};
+use crate::stream::ActiveStream;
+use crate::{platform, rt};
+use moonlight_stream::decoder::FrameSink;
+use moonlight_stream::decoder::videotoolbox::VideoToolboxDecoder;
+use moonlight_stream::{Session, SessionEvent, SessionParams, TerminationReason};
+
+const POLL_INTERVAL: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Screen {
+    Hosts,
+    Apps { uuid: String },
+    Settings,
+    Stream,
+}
+
+pub enum Modal {
+    AddHost,
+    Pairing {
+        uuid: String,
+        pin: String,
+        host_name: String,
+    },
+    Busy {
+        message: SharedString,
+    },
+}
+
+#[derive(Clone)]
+pub struct Banner {
+    pub message: SharedString,
+    pub is_error: bool,
+}
+
+pub struct MoonlightApp {
+    pub(crate) store: Arc<Store>,
+    pub(crate) identity: Option<Arc<Identity>>,
+    pub(crate) hosts: Vec<HostEntry>,
+    pub(crate) settings: Settings,
+    pub(crate) screen: Screen,
+    pub(crate) modal: Option<Modal>,
+    pub(crate) banner: Option<Banner>,
+    pub(crate) address_input: Entity<InputState>,
+    /// Pairing handshakes still in flight, host uuid → PIN. Sunshine keeps a
+    /// pending request per client for 5 minutes and rejects new ones with 409,
+    /// so a retry must re-show the same PIN instead of starting over.
+    pending_pairs: std::collections::HashMap<String, String>,
+    pub(crate) stream: Option<ActiveStream>,
+    /// `moonlight stream <host> <app>`: launch this once the host is ready.
+    pub(crate) auto_stream: Option<(String, String)>,
+    _stream_events: Option<Task<()>>,
+    _background: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MoonlightApp {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store = Arc::new(Store::default_location());
+        let state = store.load().unwrap_or_else(|e| {
+            tracing::error!(
+                "failed to load {}: {e}; starting fresh",
+                store.path().display()
+            );
+            State::default()
+        });
+        let stored_identity = state.identity.clone();
+        let hosts = state.hosts.into_iter().map(HostEntry::new).collect();
+
+        let address_input = cx.new(|cx| InputState::new_singleline(cx).submit_on(SubmitOn::Enter));
+        let submit = cx.subscribe(&address_input, |this, _, event: &InputStateEvent, cx| {
+            if matches!(event, InputStateEvent::Submit) {
+                this.submit_add_host(cx);
+            }
+        });
+        let mut this = Self {
+            store,
+            identity: None,
+            hosts,
+            settings: state.settings,
+            screen: Screen::Hosts,
+            modal: None,
+            banner: None,
+            address_input,
+            pending_pairs: Default::default(),
+            stream: None,
+            auto_stream: None,
+            _stream_events: None,
+            _background: Vec::new(),
+            _subscriptions: vec![submit],
+        };
+        this.init_identity(stored_identity, cx);
+        let discovery = this.start_discovery(cx);
+        let polling = this.start_polling(cx);
+        this._background.extend([discovery, polling]);
+        this
+    }
+
+    // ------------------------------------------------------------ plumbing --
+
+    fn init_identity(
+        &mut self,
+        stored: Option<moonlight_client::common::identity::StoredIdentity>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(stored) = stored {
+            match Identity::from_stored(stored) {
+                Ok(id) => {
+                    self.identity = Some(Arc::new(id));
+                    return;
+                }
+                Err(e) => tracing::warn!("stored identity unusable ({e}); generating a new one"),
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            let result = rt::blocking(|| Identity::generate("NVIDIA GameStream Client")).await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(id) => {
+                        tracing::info!(unique_id = %id.unique_id, "generated client identity");
+                        this.identity = Some(Arc::new(id));
+                        this.save();
+                        this.poll_all(cx);
+                    }
+                    Err(e) => this.error(format!("Could not create client identity: {e}"), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn save(&self) {
+        let state = State {
+            identity: self.identity.as_ref().map(|i| i.to_stored()),
+            hosts: self.hosts.iter().map(|h| h.saved.clone()).collect(),
+            settings: self.settings.clone(),
+        };
+        if let Err(e) = self.store.save(&state) {
+            tracing::error!("failed to save state: {e}");
+        }
+    }
+
+    pub(crate) fn error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let message = message.into();
+        tracing::warn!("{message}");
+        self.banner = Some(Banner {
+            message,
+            is_error: true,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn info(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.banner = Some(Banner {
+            message: message.into(),
+            is_error: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn host(&self, uuid: &str) -> Option<&HostEntry> {
+        self.hosts.iter().find(|h| h.uuid() == uuid)
+    }
+
+    fn host_mut(&mut self, uuid: &str) -> Option<&mut HostEntry> {
+        self.hosts.iter_mut().find(|h| h.uuid() == uuid)
+    }
+
+    fn http_for(&self, uuid: &str) -> Option<NvHttp> {
+        self.host(uuid)?.http(self.identity.as_ref()?)
+    }
+
+    // ----------------------------------------------------------- discovery --
+
+    fn start_discovery(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        rt::spawn(async move {
+            let discovery = match Discovery::start() {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::warn!("mDNS discovery unavailable: {e}");
+                    return;
+                }
+            };
+            while let Some(host) = discovery.next().await {
+                tracing::debug!(name = %host.name, address = %host.address, "mDNS host");
+                if tx.send(host).is_err() {
+                    break;
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(found) = rx.recv().await {
+                let known = this
+                    .update(cx, |this, _| {
+                        this.hosts
+                            .iter()
+                            .any(|h| h.saved.addresses.contains(&found.address))
+                    })
+                    .unwrap_or(true);
+                if !known {
+                    this.update(cx, |this, cx| this.probe_address(found.address, false, cx))
+                        .ok();
+                }
+            }
+        })
+    }
+
+    fn start_polling(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                if this.update(cx, |this, cx| this.poll_all(cx)).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(POLL_INTERVAL).await;
+            }
+        })
+    }
+
+    /// Query `/serverinfo` at `address` and add or update the matching host.
+    pub(crate) fn probe_address(
+        &mut self,
+        address: HostAddress,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(identity) = self.identity.clone() else {
+            if manual {
+                self.error(
+                    "Still generating the client identity, try again in a moment.",
+                    cx,
+                );
+            }
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let addr = address.clone();
+            let result = rt::io(async move {
+                let mut http = NvHttp::new(addr, identity, None)?;
+                http.server_info(false).await
+            })
+            .await;
+            this.update(cx, |this, cx| match result {
+                Ok(info) => {
+                    let uuid = this.upsert_host(address, info, manual);
+                    if manual {
+                        this.modal = None;
+                        let name = this
+                            .host(&uuid)
+                            .map(|h| h.saved.name.clone())
+                            .unwrap_or_default();
+                        this.info(format!("Added {name}"), cx);
+                    }
+                    this.poll_host(&uuid, cx);
+                    cx.notify();
+                }
+                Err(e) if manual => {
+                    this.modal = Some(Modal::AddHost);
+                    this.error(format!("Could not reach {address}: {e}"), cx);
+                }
+                Err(e) => tracing::debug!("probe of {address} failed: {e}"),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn upsert_host(&mut self, address: HostAddress, info: ServerInfo, manual: bool) -> String {
+        let uuid = info.uuid.clone();
+        let entry = match self.hosts.iter().position(|h| h.uuid() == uuid) {
+            Some(i) => &mut self.hosts[i],
+            None => {
+                self.hosts.push(HostEntry::new(SavedHost {
+                    uuid: uuid.clone(),
+                    name: info.hostname.clone(),
+                    mac: None,
+                    addresses: Vec::new(),
+                    manual_address: None,
+                    https_port: None,
+                    server_cert_pem: None,
+                    is_nvidia_software: false,
+                }));
+                self.hosts.last_mut().unwrap()
+            }
+        };
+        entry.saved.addresses.retain(|a| a != &address);
+        entry.saved.addresses.insert(0, address.clone());
+        entry.saved.addresses.truncate(4);
+        if manual {
+            entry.saved.manual_address = Some(address);
+        }
+        Self::apply_info(entry, info);
+        self.save();
+        uuid
+    }
+
+    fn apply_info(entry: &mut HostEntry, info: ServerInfo) {
+        entry.saved.name = info.hostname.clone();
+        entry.saved.mac = info.mac.clone().or(entry.saved.mac.take());
+        entry.saved.https_port = Some(info.https_port);
+        entry.saved.is_nvidia_software = info.is_nvidia_software;
+        entry.status = HostStatus::Online;
+        entry.info = Some(info);
+    }
+
+    pub(crate) fn poll_all(&mut self, cx: &mut Context<Self>) {
+        let uuids: Vec<String> = self.hosts.iter().map(|h| h.uuid().to_owned()).collect();
+        for uuid in uuids {
+            self.poll_host(&uuid, cx);
+        }
+    }
+
+    fn poll_host(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        let Some(identity) = self.identity.clone() else {
+            return;
+        };
+        let Some(entry) = self.host_mut(uuid) else {
+            return;
+        };
+        if entry.poll_in_flight {
+            return;
+        }
+        entry.poll_in_flight = true;
+        let saved = entry.saved.clone();
+        let uuid = uuid.to_owned();
+        cx.spawn(async move |this, cx| {
+            // Try each known address; first answer from the right host wins.
+            let result = rt::io(async move {
+                let mut probe = HostEntry::new(saved);
+                for address in probe.addresses() {
+                    probe.saved.addresses = vec![address.clone()];
+                    let Some(mut http) = probe.http(&identity) else {
+                        continue;
+                    };
+                    if let Ok(info) = http.server_info(true).await
+                        && info.uuid == probe.saved.uuid
+                    {
+                        return Some((address, info));
+                    }
+                }
+                None
+            })
+            .await;
+            this.update(cx, |this, cx| {
+                let Some(entry) = this.host_mut(&uuid) else {
+                    return;
+                };
+                entry.poll_in_flight = false;
+                match result {
+                    Some((address, info)) => {
+                        let first_contact = entry.status != HostStatus::Online;
+                        entry.saved.addresses.retain(|a| a != &address);
+                        entry.saved.addresses.insert(0, address);
+                        Self::apply_info(entry, info);
+                        if first_contact && entry.is_paired() && entry.apps.is_empty() {
+                            this.load_apps(&uuid, cx);
+                        }
+                    }
+                    None => entry.status = HostStatus::Offline,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------- actions --
+
+    pub(crate) fn open_host(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        let Some(host) = self.host(uuid) else { return };
+        if host.status == HostStatus::Offline {
+            self.error(format!("{} is offline", host.saved.name), cx);
+            return;
+        }
+        if host.is_paired() {
+            self.screen = Screen::Apps {
+                uuid: uuid.to_owned(),
+            };
+            self.load_apps(uuid, cx);
+        } else {
+            self.start_pairing(uuid, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn start_pairing(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        let Some(host) = self.host(uuid) else { return };
+        let host_name = host.saved.name.clone();
+
+        // A handshake for this host is already waiting on the PIN: just show it again.
+        if let Some(pin) = self.pending_pairs.get(uuid).cloned() {
+            self.modal = Some(Modal::Pairing {
+                uuid: uuid.to_owned(),
+                pin,
+                host_name,
+            });
+            self.banner = None;
+            cx.notify();
+            return;
+        }
+
+        let Some(info) = host.info.clone() else {
+            self.error("Host has not responded yet", cx);
+            return;
+        };
+        if info.current_game != 0 {
+            self.error("You cannot pair while a game is running on the host.", cx);
+            return;
+        }
+        let Some(mut http) = self.http_for(uuid) else {
+            return;
+        };
+        let pin = generate_pin();
+        self.pending_pairs.insert(uuid.to_owned(), pin.clone());
+        self.modal = Some(Modal::Pairing {
+            uuid: uuid.to_owned(),
+            pin: pin.clone(),
+            host_name,
+        });
+        self.banner = None;
+        cx.notify();
+
+        let uuid = uuid.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = rt::io(async move { http.pair(&info.app_version, &pin).await }).await;
+            this.update(cx, |this, cx| {
+                this.pending_pairs.remove(&uuid);
+                if matches!(&this.modal, Some(Modal::Pairing { uuid: u, .. }) if *u == uuid) {
+                    this.modal = None;
+                }
+                match result {
+                    Ok(cert) => {
+                        let name = if let Some(entry) = this.host_mut(&uuid) {
+                            entry.saved.server_cert_pem = Some(cert.pem);
+                            if let Some(info) = &mut entry.info {
+                                info.paired = true;
+                            }
+                            entry.saved.name.clone()
+                        } else {
+                            String::new()
+                        };
+                        this.save();
+                        this.info(format!("Paired with {name}"), cx);
+                        this.screen = Screen::Apps { uuid: uuid.clone() };
+                        this.load_apps(&uuid, cx);
+                    }
+                    Err(e) => this.error(format!("Pairing failed: {e}"), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Hide the PIN dialog. The GameStream protocol has no way to abort a
+    /// pending pairing request, so the handshake keeps waiting (up to the
+    /// host's 5 minute limit); clicking the host again shows the same PIN.
+    pub(crate) fn cancel_pairing(&mut self, cx: &mut Context<Self>) {
+        if let Some(Modal::Pairing { host_name, .. }) = self.modal.take() {
+            self.info(
+                format!("Pairing with {host_name} stays pending for up to 5 minutes. Click it again to see the PIN."),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn unpair(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        if let Some(http) = self.http_for(uuid) {
+            rt::spawn(async move { http.unpair().await });
+        }
+        if let Some(entry) = self.host_mut(uuid) {
+            entry.saved.server_cert_pem = None;
+            entry.apps.clear();
+            entry.box_art.clear();
+            if let Some(info) = &mut entry.info {
+                info.paired = false;
+            }
+        }
+        if self.screen
+            == (Screen::Apps {
+                uuid: uuid.to_owned(),
+            })
+        {
+            self.screen = Screen::Hosts;
+        }
+        self.save();
+        cx.notify();
+    }
+
+    pub(crate) fn remove_host(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        self.unpair(uuid, cx);
+        self.hosts.retain(|h| h.uuid() != uuid);
+        self.save();
+        cx.notify();
+    }
+
+    pub(crate) fn load_apps(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        let Some(http) = self.http_for(uuid) else {
+            return;
+        };
+        let Some(entry) = self.host_mut(uuid) else {
+            return;
+        };
+        if entry.apps_loading {
+            return;
+        }
+        entry.apps_loading = true;
+        let uuid = uuid.to_owned();
+        cx.spawn(async move |this, cx| {
+            let http2 = http.clone();
+            let result = rt::io(async move { http2.app_list().await }).await;
+            let apps = this
+                .update(cx, |this, cx| {
+                    let Some(entry) = this.host_mut(&uuid) else {
+                        return None;
+                    };
+                    entry.apps_loading = false;
+                    let out = match result {
+                        Ok(apps) => {
+                            entry.apps = apps.clone();
+                            Some(apps)
+                        }
+                        Err(e) => {
+                            let unauthorized = e.is_unauthorized();
+                            this.error(format!("Could not load apps: {e}"), cx);
+                            if unauthorized {
+                                this.unpair(&uuid, cx);
+                            }
+                            None
+                        }
+                    };
+                    cx.notify();
+                    out
+                })
+                .ok()
+                .flatten();
+
+            // Box art: fetch concurrently on the I/O runtime, apply as each lands.
+            let Some(apps) = apps else { return };
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            for app in apps {
+                let http = http.clone();
+                let tx = tx.clone();
+                rt::spawn(async move {
+                    if let Ok(bytes) = http.app_asset(app.id).await {
+                        let _ = tx.send((app.id, bytes));
+                    }
+                });
+            }
+            drop(tx);
+            while let Some((id, bytes)) = rx.recv().await {
+                let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if let Some(entry) = this.host_mut(&uuid) {
+                            entry.box_art.insert(id, image);
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn stream_config(&self) -> StreamConfig {
+        let s = &self.settings;
+        // Only offer codecs the local decoder can actually handle.
+        let mut video_formats =
+            s.video_formats & moonlight_stream::decoder::videotoolbox::supported_formats();
+        if video_formats.is_empty() {
+            video_formats = moonlight_client::common::stream_config::VideoFormats::H264;
+        }
+        // HDR (10-bit) needs a P010 render path; not yet supported by the NV12 surface renderer.
+        StreamConfig {
+            width: s.width,
+            height: s.height,
+            fps: s.fps,
+            bitrate_kbps: s
+                .bitrate_kbps
+                .unwrap_or_else(|| StreamConfig::default_bitrate(s.width, s.height, s.fps)),
+            audio: s.audio,
+            video_formats,
+            hdr: s.hdr,
+            local_audio: s.local_audio,
+            optimize_game_settings: s.optimize_game_settings,
+            ..StreamConfig::default()
+        }
+    }
+
+    pub(crate) fn launch(
+        &mut self,
+        uuid: &str,
+        app: HostApp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.host(uuid) else { return };
+        let running = host.running_app();
+        if running.is_some_and(|r| r != app.id) {
+            self.error("Another app is running on this host. Quit it first.", cx);
+            return;
+        }
+        let Some(info) = host.info.clone() else {
+            self.error("Host has not responded yet", cx);
+            return;
+        };
+        let verb = if running == Some(app.id) {
+            LaunchVerb::Resume
+        } else {
+            LaunchVerb::Launch
+        };
+        let is_gfe = host.saved.is_nvidia_software;
+        let address = host.addresses().into_iter().next();
+        let Some(http) = self.http_for(uuid) else {
+            return;
+        };
+        let Some(address) = address else { return };
+        let config = self.stream_config();
+        let mute_audio = self.settings.mute_audio;
+        let verb_label = if verb == LaunchVerb::Resume {
+            "Resuming"
+        } else {
+            "Starting"
+        };
+        self.modal = Some(Modal::Busy {
+            message: format!("{verb_label} {}…", app.title).into(),
+        });
+        self.banner = None;
+        cx.notify();
+
+        let uuid = uuid.to_owned();
+        let sink = Arc::new(FrameSink::default());
+        cx.spawn_in(window, async move |this, cx| {
+            // 1. Ask the host to start (or resume) the app.
+            let launch_config = config.clone();
+            let launched =
+                rt::io(async move { http.launch(verb, app.id, &launch_config, is_gfe, 0x1).await })
+                    .await;
+            let session_url = match launched {
+                Ok(url) => url,
+                Err(e) => {
+                    this.update(cx, |this, cx| {
+                        this.modal = None;
+                        this.error(format!("Launch failed: {e}"), cx);
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            this.update(cx, |this, cx| {
+                this.modal = Some(Modal::Busy {
+                    message: format!("Connecting to {}…", app.title).into(),
+                });
+                cx.notify();
+            })
+            .ok();
+
+            // 2. Handshake + start the stream threads (blocking network work).
+            let decoder_sink = sink.clone();
+            let stream_size = (config.width, config.height & !1);
+            let started = rt::blocking(move || {
+                let host_ip = resolve_host(&address.host)?;
+                let params = SessionParams {
+                    host: host_ip,
+                    session_url,
+                    app_version: info.app_version.clone(),
+                    server_codec_support: info.codec_support.bits(),
+                    config,
+                    mute_audio,
+                };
+                Session::start(params, Box::new(VideoToolboxDecoder::new(decoder_sink)))
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+
+            this.update_in(cx, |this, window, cx| {
+                this.modal = None;
+                match started {
+                    Ok(session) => this.begin_stream(
+                        uuid.clone(),
+                        app.title.clone(),
+                        session,
+                        sink,
+                        stream_size,
+                        window,
+                        cx,
+                    ),
+                    Err(e) => this.error(format!("Could not start the stream: {e}"), cx),
+                }
+                this.poll_host(&uuid, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn begin_stream(
+        &mut self,
+        uuid: String,
+        app_title: String,
+        session: Session,
+        sink: Arc<FrameSink>,
+        stream_size: (u32, u32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let events = session.events.clone();
+        let focus = cx.focus_handle();
+        let mut stream = ActiveStream::new(
+            uuid,
+            app_title,
+            session,
+            sink,
+            focus.clone(),
+            stream_size,
+            self.settings.relative_mouse,
+            self.settings.show_stats,
+        );
+        if self.settings.fullscreen && !window.is_fullscreen() {
+            window.toggle_fullscreen();
+            stream.entered_fullscreen = true;
+        }
+        if stream.relative_mouse {
+            platform::set_mouse_captured(true);
+            platform::set_cursor_hidden(true);
+        }
+        self.stream = Some(stream);
+        self.screen = Screen::Stream;
+        window.focus(&focus, cx);
+
+        // Forward session events (termination, rumble, ...) to the UI thread.
+        let task = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let ev = match events.try_recv() {
+                    Ok(ev) => ev,
+                    Err(crossbeam_channel::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(20))
+                            .await;
+                        continue;
+                    }
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => break,
+                };
+                let done = matches!(ev, SessionEvent::Terminated(_));
+                let alive = this
+                    .update_in(cx, |this, window, cx| match ev {
+                        SessionEvent::Terminated(reason) => {
+                            this.end_stream(Some(reason), window, cx)
+                        }
+                        SessionEvent::Rumble {
+                            controller,
+                            low_freq,
+                            high_freq,
+                        } => {
+                            tracing::debug!(controller, low_freq, high_freq, "rumble");
+                        }
+                        other => tracing::debug!(?other, "session event"),
+                    })
+                    .is_ok();
+                if done || !alive {
+                    break;
+                }
+            }
+        });
+        self._stream_events = Some(task);
+        cx.notify();
+    }
+
+    /// Leave the stream view and tear the session down. `reason` is set when
+    /// the host ended it.
+    pub(crate) fn end_stream(
+        &mut self,
+        reason: Option<TerminationReason>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut stream) = self.stream.take() else {
+            return;
+        };
+        platform::set_mouse_captured(false);
+        platform::set_cursor_hidden(false);
+        if stream.entered_fullscreen && window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        if let Some(session) = stream.session.take() {
+            // Joining the stream threads can take ~100 ms; keep it off the UI thread.
+            std::thread::spawn(move || session.stop());
+        }
+        self._stream_events = None;
+        let uuid = stream.uuid.clone();
+        self.screen = Screen::Apps { uuid: uuid.clone() };
+        match reason {
+            None | Some(TerminationReason::Graceful) => {
+                if let Some(r) = reason {
+                    self.info(r.to_string(), cx);
+                }
+            }
+            Some(r) => self.error(r.to_string(), cx),
+        }
+        self.poll_host(&uuid, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn quit_app(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        let Some(http) = self.http_for(uuid) else {
+            return;
+        };
+        self.modal = Some(Modal::Busy {
+            message: "Quitting…".into(),
+        });
+        cx.notify();
+        let uuid = uuid.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = rt::io(async move { http.quit_app().await }).await;
+            this.update(cx, |this, cx| {
+                this.modal = None;
+                match result {
+                    Ok(()) => this.info("App quit", cx),
+                    Err(e) => this.error(format!("Quit failed: {e}"), cx),
+                }
+                this.poll_host(&uuid, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address_input
+            .update(cx, |input, cx| input.set_content("", cx));
+        self.modal = Some(Modal::AddHost);
+        let handle = self.address_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn submit_add_host(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.modal, Some(Modal::AddHost)) {
+            return;
+        }
+        let text = self.address_input.read(cx).content().to_owned();
+        match HostAddress::parse(&text) {
+            Some(address) => {
+                self.modal = Some(Modal::Busy {
+                    message: format!("Connecting to {address}…").into(),
+                });
+                self.banner = None;
+                self.probe_address(address, true, cx);
+                cx.notify();
+            }
+            None => self.error("Enter an IP address or hostname", cx),
+        }
+    }
+
+    /// Drive `moonlight stream <host> <app>`: called every render until it fires.
+    pub(crate) fn maybe_auto_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((host_q, app_q)) = self.auto_stream.clone() else {
+            return;
+        };
+        let Some(host) = self.hosts.iter().find(|h| {
+            h.saved.name.eq_ignore_ascii_case(&host_q)
+                || h.addresses().iter().any(|a| a.host == host_q)
+                || h.uuid() == host_q
+        }) else {
+            return;
+        };
+        if host.status != HostStatus::Online {
+            return;
+        }
+        let uuid = host.uuid().to_owned();
+        if !host.is_paired() {
+            self.auto_stream = None;
+            self.error(
+                format!("{} is not paired; pair it first", host.saved.name),
+                cx,
+            );
+            return;
+        }
+        if host.apps.is_empty() {
+            self.load_apps(&uuid, cx);
+            return;
+        }
+        self.auto_stream = None;
+        match host
+            .apps
+            .iter()
+            .find(|a| a.title.eq_ignore_ascii_case(&app_q))
+            .cloned()
+        {
+            Some(app) => {
+                self.screen = Screen::Apps { uuid: uuid.clone() };
+                self.launch(&uuid, app, window, cx);
+            }
+            None => self.error(
+                format!("No app named \"{app_q}\" on {}", host.saved.name),
+                cx,
+            ),
+        }
+    }
+
+    pub(crate) fn update_settings(
+        &mut self,
+        f: impl FnOnce(&mut Settings),
+        cx: &mut Context<Self>,
+    ) {
+        f(&mut self.settings);
+        self.save();
+        cx.notify();
+    }
+}
+
+fn resolve_host(host: &str) -> Result<std::net::IpAddr, String> {
+    if let Ok(ip) = host.parse() {
+        return Ok(ip);
+    }
+    use std::net::ToSocketAddrs;
+    (host, 0)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve {host}: {e}"))?
+        .map(|a| a.ip())
+        .min_by_key(|ip| !ip.is_ipv4())
+        .ok_or_else(|| format!("cannot resolve {host}"))
+}

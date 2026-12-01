@@ -1,0 +1,71 @@
+//! Moonlight — a GameStream / Sunshine client built on gpui.
+
+mod app;
+mod gamepad;
+mod keymap;
+mod model;
+mod platform;
+mod rt;
+mod stream;
+mod ui;
+
+use gpui::{
+    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px,
+    size,
+};
+use tracing_subscriber::EnvFilter;
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,moonlight=debug")),
+        )
+        .init();
+
+    // `moonlight stream <host> <app>` starts streaming as soon as the host is reachable.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let auto_stream = match args.as_slice() {
+        [cmd, host, app] if cmd == "stream" => Some((host.clone(), app.clone())),
+        [] => None,
+        _ => {
+            eprintln!("usage: moonlight [stream <host> <app>]");
+            std::process::exit(2);
+        }
+    };
+
+    // Start the I/O runtime before the UI so network work never runs on the main thread.
+    rt::init();
+
+    Application::with_platform(gpui_platform::current_platform(false))
+        .with_assets(gpuikit::assets())
+        .run(|cx: &mut App| {
+            gpuikit::init(cx);
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Moonlight".into()),
+                            appears_transparent: true,
+                            traffic_light_position: Some(point(px(14.), px(14.))),
+                        }),
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                            None,
+                            size(px(1180.), px(760.)),
+                            cx,
+                        ))),
+                        app_id: Some("com.moonlight-rs.Moonlight".into()),
+                        ..Default::default()
+                    },
+                    move |window, cx| {
+                        cx.new(|cx| {
+                            let mut app = app::MoonlightApp::new(window, cx);
+                            app.auto_stream = auto_stream;
+                            app
+                        })
+                    },
+                )
+                .expect("failed to open window");
+            window.update(cx, |_, _, cx| cx.activate(true)).ok();
+        });
+}

@@ -1,0 +1,462 @@
+//! Control stream: ENet (reliable UDP) with AES-GCM framed messages.
+//!
+//! One dedicated thread owns the ENet host. Other threads talk to it through a
+//! channel of [`ControlCommand`]s; it wakes at least every millisecond, so
+//! input latency added here is < 1 ms.
+
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use rusty_enet as enet;
+
+use crate::crypto::{StreamCipher, TAG_LEN, tagged_iv};
+use crate::handshake::{Negotiated, SS_ENC_CONTROL_V2};
+use crate::session::{SessionEvent, TerminationReason};
+use crate::{Error, Result};
+
+pub const CHANNEL_GENERIC: u8 = 0x00;
+pub const CHANNEL_URGENT: u8 = 0x01;
+pub const CHANNEL_KEYBOARD: u8 = 0x02;
+pub const CHANNEL_MOUSE: u8 = 0x03;
+pub const CHANNEL_GAMEPAD_BASE: u8 = 0x10;
+const CHANNEL_COUNT: usize = 0x30;
+
+// Gen 7 encrypted packet types.
+const PTYPE_REQUEST_IDR: u16 = 0x0302;
+const PTYPE_START_B: u16 = 0x0307;
+const PTYPE_PERIODIC_PING: u16 = 0x0200;
+pub const PTYPE_INPUT: u16 = 0x0206;
+const PTYPE_RUMBLE: u16 = 0x010b;
+const PTYPE_TERMINATION: u16 = 0x0109;
+const PTYPE_HDR: u16 = 0x010e;
+const PTYPE_RUMBLE_TRIGGERS: u16 = 0x5500;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const PERIODIC_PING_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reliability {
+    Reliable,
+    Unsequenced,
+}
+
+#[derive(Debug)]
+pub enum ControlCommand {
+    Send {
+        ptype: u16,
+        payload: Vec<u8>,
+        channel: u8,
+        reliability: Reliability,
+    },
+    RequestIdr,
+    Stop,
+}
+
+#[derive(Clone)]
+pub struct ControlHandle {
+    tx: Sender<ControlCommand>,
+}
+
+impl ControlHandle {
+    pub fn send(&self, ptype: u16, payload: Vec<u8>, channel: u8, reliability: Reliability) {
+        let _ = self.tx.send(ControlCommand::Send {
+            ptype,
+            payload,
+            channel,
+            reliability,
+        });
+    }
+    pub fn request_idr(&self) {
+        let _ = self.tx.send(ControlCommand::RequestIdr);
+    }
+    pub fn stop(&self) {
+        let _ = self.tx.send(ControlCommand::Stop);
+    }
+}
+
+struct Framer {
+    cipher: StreamCipher,
+    v2: bool,
+    seq: u32,
+}
+
+impl Framer {
+    /// `0x0001 ‖ LE16(len) ‖ LE32(seq) ‖ tag ‖ E(LE16 type ‖ LE16 paylen ‖ payload)`
+    fn seal(&mut self, ptype: u16, payload: &[u8]) -> Vec<u8> {
+        let seq = self.seq;
+        self.seq = self.seq.wrapping_add(1);
+        let mut plain = Vec::with_capacity(4 + payload.len());
+        plain.extend_from_slice(&ptype.to_le_bytes());
+        plain.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        plain.extend_from_slice(payload);
+        let tag = if self.v2 {
+            self.cipher.seal(&tagged_iv(seq, b'C', b'C'), &mut plain)
+        } else {
+            let mut iv = [0u8; 16];
+            iv[0] = seq as u8;
+            self.cipher.seal(&iv, &mut plain)
+        };
+        let mut out = Vec::with_capacity(8 + TAG_LEN + plain.len());
+        out.extend_from_slice(&0x0001u16.to_le_bytes());
+        out.extend_from_slice(&((4 + TAG_LEN + plain.len()) as u16).to_le_bytes());
+        out.extend_from_slice(&seq.to_le_bytes());
+        out.extend_from_slice(&tag);
+        out.extend_from_slice(&plain);
+        out
+    }
+
+    /// Returns `(type, payload)`.
+    fn open(&self, data: &[u8]) -> Option<(u16, Vec<u8>)> {
+        let kind = u16::from_le_bytes(data.get(..2)?.try_into().ok()?);
+        let (len, hdr) = match kind {
+            0x0001 => (
+                u16::from_le_bytes(data.get(2..4)?.try_into().ok()?) as usize,
+                4,
+            ),
+            0x0002 => (
+                u32::from_le_bytes(data.get(2..6)?.try_into().ok()?) as usize,
+                6,
+            ),
+            _ => return None,
+        };
+        let body = data.get(hdr..hdr + len)?;
+        let seq = u32::from_le_bytes(body.get(..4)?.try_into().ok()?);
+        let tag = body.get(4..4 + TAG_LEN)?;
+        let mut plain = body.get(4 + TAG_LEN..)?.to_vec();
+        let ok = if self.v2 {
+            self.cipher
+                .open(&tagged_iv(seq, b'H', b'C'), tag, &mut plain)
+        } else {
+            let mut iv = [0u8; 16];
+            iv[0] = seq as u8;
+            self.cipher.open(&iv, tag, &mut plain)
+        };
+        if !ok {
+            return None;
+        }
+        let ptype = u16::from_le_bytes(plain.get(..2)?.try_into().ok()?);
+        // Normal frames carry a V2 header (type + length); jumbo frames a V1 header (type only).
+        let payload = if kind == 0x0001 {
+            plain.get(4..)?
+        } else {
+            plain.get(2..)?
+        };
+        Some((ptype, payload.to_vec()))
+    }
+}
+
+/// Connect and start the control thread. Blocks until the ENet connection is
+/// established (or fails).
+pub fn start(
+    host: IpAddr,
+    neg: &Negotiated,
+    key: [u8; 16],
+    events: Sender<SessionEvent>,
+    saw_video: Arc<AtomicBool>,
+) -> Result<(ControlHandle, std::thread::JoinHandle<()>)> {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<()>>(1);
+    let remote = SocketAddr::new(host, neg.control_port);
+    let framer = Framer {
+        cipher: StreamCipher::new(key),
+        v2: neg.encryption & SS_ENC_CONTROL_V2 != 0,
+        seq: 0,
+    };
+    let connect_data = neg.control_connect_data;
+
+    let thread = std::thread::Builder::new()
+        .name("ml-control".into())
+        .spawn(move || {
+            if let Err(e) = run(
+                remote,
+                connect_data,
+                framer,
+                rx,
+                ready_tx.clone(),
+                events.clone(),
+                saw_video,
+            ) {
+                tracing::error!("control stream: {e}");
+                let _ = ready_tx.send(Err(e));
+                let _ = events.send(SessionEvent::Terminated(TerminationReason::ConnectionLost));
+            }
+        })?;
+
+    match ready_rx.recv_timeout(CONNECT_TIMEOUT + Duration::from_secs(1)) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err(Error::Timeout("control stream connect")),
+    }
+    let handle = ControlHandle { tx };
+    // Start A (IDR request) and Start B kick off encoding on the host.
+    handle.request_idr();
+    handle.send(
+        PTYPE_START_B,
+        vec![0],
+        CHANNEL_GENERIC,
+        Reliability::Reliable,
+    );
+    Ok((handle, thread))
+}
+
+fn run(
+    remote: SocketAddr,
+    connect_data: u32,
+    mut framer: Framer,
+    rx: Receiver<ControlCommand>,
+    ready: Sender<Result<()>>,
+    events: Sender<SessionEvent>,
+    saw_video: Arc<AtomicBool>,
+) -> Result<()> {
+    let bind: SocketAddr = if remote.is_ipv4() {
+        "0.0.0.0:0".parse().unwrap()
+    } else {
+        "[::]:0".parse().unwrap()
+    };
+    let socket = UdpSocket::bind(bind)?;
+    let mut host = enet::Host::new(
+        socket,
+        enet::HostSettings {
+            peer_limit: 1,
+            channel_limit: CHANNEL_COUNT,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| Error::Protocol(format!("ENet host: {e:?}")))?;
+    let peer_id = host
+        .connect(remote, CHANNEL_COUNT, connect_data)
+        .map_err(|_| Error::Protocol("ENet connect failed".into()))?
+        .id();
+
+    // Wait for CONNECT.
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        match host.service().map_err(Error::Io)? {
+            Some(enet::Event::Connect { .. }) => break,
+            Some(enet::Event::Disconnect { .. }) => {
+                return Err(Error::Protocol("control stream refused".into()));
+            }
+            Some(_) => {}
+            None if Instant::now() > deadline => {
+                return Err(Error::Timeout("control stream connect"));
+            }
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    host.peer_mut(peer_id).set_timeout(2, 10_000, 10_000);
+    host.flush();
+    let _ = ready.send(Ok(()));
+    tracing::info!(%remote, "control stream connected");
+
+    let mut last_ping = Instant::now() - PERIODIC_PING_INTERVAL;
+    let ping_payload = {
+        let mut p = Vec::with_capacity(8);
+        p.extend_from_slice(&4u32.to_le_bytes());
+        p.extend_from_slice(&0u32.to_le_bytes());
+        p
+    };
+
+    let send = |host: &mut enet::Host<UdpSocket>,
+                framer: &mut Framer,
+                ptype: u16,
+                payload: &[u8],
+                channel: u8,
+                rel: Reliability| {
+        let data = framer.seal(ptype, payload);
+        let packet = match rel {
+            Reliability::Reliable => enet::Packet::reliable(data.as_slice()),
+            Reliability::Unsequenced => enet::Packet::unreliable_unsequenced(data.as_slice()),
+        };
+        let channel = if (channel as usize) < CHANNEL_COUNT {
+            channel
+        } else {
+            0
+        };
+        if let Err(e) = host.peer_mut(peer_id).send(channel, &packet) {
+            tracing::warn!("control send failed: {e:?}");
+        }
+    };
+
+    loop {
+        // Drain commands (wait up to 1 ms so we keep servicing ENet).
+        let mut stop = false;
+        let mut sent = false;
+        let first = rx.recv_timeout(Duration::from_millis(1));
+        let mut handle_cmd = |cmd: ControlCommand,
+                              host: &mut enet::Host<UdpSocket>,
+                              framer: &mut Framer| match cmd {
+            ControlCommand::Send {
+                ptype,
+                payload,
+                channel,
+                reliability,
+            } => {
+                send(host, framer, ptype, &payload, channel, reliability);
+                sent = true;
+            }
+            ControlCommand::RequestIdr => {
+                tracing::debug!("requesting IDR frame");
+                send(
+                    host,
+                    framer,
+                    PTYPE_REQUEST_IDR,
+                    &[0, 0],
+                    CHANNEL_URGENT,
+                    Reliability::Reliable,
+                );
+                sent = true;
+            }
+            ControlCommand::Stop => stop = true,
+        };
+        match first {
+            Ok(cmd) => {
+                handle_cmd(cmd, &mut host, &mut framer);
+                while let Ok(cmd) = rx.try_recv() {
+                    handle_cmd(cmd, &mut host, &mut framer);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => stop = true,
+        }
+        if stop {
+            host.peer_mut(peer_id).disconnect_now(0);
+            host.flush();
+            return Ok(());
+        }
+        if last_ping.elapsed() >= PERIODIC_PING_INTERVAL {
+            send(
+                &mut host,
+                &mut framer,
+                PTYPE_PERIODIC_PING,
+                &ping_payload,
+                CHANNEL_GENERIC,
+                Reliability::Reliable,
+            );
+            last_ping = Instant::now();
+            sent = true;
+        }
+        if sent {
+            host.flush();
+        }
+
+        while let Some(event) = host.service().map_err(Error::Io)? {
+            match event {
+                enet::Event::Receive { packet, .. } => {
+                    let Some((ptype, payload)) = framer.open(packet.data()) else {
+                        tracing::debug!(
+                            "undecryptable control packet ({} bytes)",
+                            packet.data().len()
+                        );
+                        continue;
+                    };
+                    if let Some(reason) = handle_message(ptype, &payload, &events, &saw_video) {
+                        host.peer_mut(peer_id).disconnect_now(0);
+                        host.flush();
+                        let _ = events.send(SessionEvent::Terminated(reason));
+                        return Ok(());
+                    }
+                }
+                enet::Event::Disconnect { .. } => {
+                    tracing::warn!("control stream disconnected by host");
+                    let _ =
+                        events.send(SessionEvent::Terminated(TerminationReason::ConnectionLost));
+                    return Ok(());
+                }
+                enet::Event::Connect { .. } => {}
+            }
+        }
+    }
+}
+
+/// Handle a host → client control message. Returns a termination reason when the session ends.
+fn handle_message(
+    ptype: u16,
+    p: &[u8],
+    events: &Sender<SessionEvent>,
+    saw_video: &AtomicBool,
+) -> Option<TerminationReason> {
+    let le16 = |o: usize| p.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    match ptype {
+        PTYPE_TERMINATION => {
+            let reason = if p.len() >= 4 {
+                let code = u32::from_be_bytes(p[..4].try_into().unwrap());
+                tracing::info!("host terminated session: 0x{code:08x}");
+                match code {
+                    0x8003_0023 if saw_video.load(Ordering::Relaxed) => TerminationReason::Graceful,
+                    0x8003_0023 => TerminationReason::EarlyTermination,
+                    0x800e_9302 => TerminationReason::ProtectedContent,
+                    0x800e_9403 => TerminationReason::FrameConversion,
+                    c => TerminationReason::HostError(c),
+                }
+            } else {
+                match le16(0) {
+                    Some(0x0100) if saw_video.load(Ordering::Relaxed) => {
+                        TerminationReason::Graceful
+                    }
+                    Some(0x0100) => TerminationReason::EarlyTermination,
+                    c => TerminationReason::HostError(c.unwrap_or(0) as u32),
+                }
+            };
+            Some(reason)
+        }
+        PTYPE_RUMBLE => {
+            // 4 unused bytes, then controller, low, high (LE16 each)
+            if let (Some(c), Some(lo), Some(hi)) = (le16(4), le16(6), le16(8)) {
+                let _ = events.send(SessionEvent::Rumble {
+                    controller: c,
+                    low_freq: lo,
+                    high_freq: hi,
+                });
+            }
+            None
+        }
+        PTYPE_RUMBLE_TRIGGERS => {
+            if let (Some(c), Some(l), Some(r)) = (le16(0), le16(2), le16(4)) {
+                let _ = events.send(SessionEvent::RumbleTriggers {
+                    controller: c,
+                    left: l,
+                    right: r,
+                });
+            }
+            None
+        }
+        PTYPE_HDR => {
+            let _ = events.send(SessionEvent::HdrMode(p.first().copied().unwrap_or(0) != 0));
+            None
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_roundtrip_via_host_iv() {
+        // Seal as the "host" would (H/C tags) and open with the client framer.
+        let key = [9u8; 16];
+        let cipher = StreamCipher::new(key);
+        let mut plain = vec![];
+        plain.extend_from_slice(&PTYPE_HDR.to_le_bytes());
+        plain.extend_from_slice(&1u16.to_le_bytes());
+        plain.push(1);
+        let seq = 5u32;
+        let tag = cipher.seal(&tagged_iv(seq, b'H', b'C'), &mut plain);
+        let mut pkt = vec![];
+        pkt.extend_from_slice(&1u16.to_le_bytes());
+        pkt.extend_from_slice(&((4 + 16 + plain.len()) as u16).to_le_bytes());
+        pkt.extend_from_slice(&seq.to_le_bytes());
+        pkt.extend_from_slice(&tag);
+        pkt.extend_from_slice(&plain);
+        let framer = Framer {
+            cipher,
+            v2: true,
+            seq: 0,
+        };
+        assert_eq!(framer.open(&pkt), Some((PTYPE_HDR, vec![1])));
+    }
+}
