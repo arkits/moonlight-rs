@@ -12,6 +12,7 @@ mod control;
 mod host;
 mod http;
 mod input;
+mod rt;
 mod rtsp;
 mod state;
 mod stream;
@@ -76,6 +77,7 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("--capture must be 'screen' or 'test'");
     }
 
+    rt::init_timer_resolution();
     let path = state::state_path();
     let state = state::HostState::load_or_create(&path)?;
     tracing::info!(state = %path.display(), clients = state.clients.len(), "host state");
@@ -94,7 +96,9 @@ fn main() -> anyhow::Result<()> {
         };
     }
 
-    let host = Host::new(state, path, opts, scm.bits())?;
+    let rfi = rfi_supported();
+    tracing::info!(rfi, "reference frame invalidation");
+    let host = Host::new(state, path, opts, scm.bits(), rfi)?;
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
         let _mdns = advertise(&host.options.name, &host.uuid()).map_err(|e| tracing::warn!("mDNS advertisement failed: {e:#}")).ok();
@@ -110,6 +114,20 @@ fn main() -> anyhow::Result<()> {
         host.end_session();
         anyhow::Ok(())
     })
+}
+
+/// Can the encoder recover from loss without a keyframe? (VideoToolbox LTR on macOS.)
+fn rfi_supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::video::encoder::{Colorimetry, EncoderConfig, VideoEncoder};
+        let cfg = EncoderConfig { codec: Codec::H264, width: 1280, height: 720, fps: 60, bitrate_kbps: 10_000, color: Colorimetry::from_csc_mode(0), max_ref_frames: 0 };
+        if let Ok(e) = video::vt::VtEncoder::open(cfg) {
+            tracing::info!(encoder = e.name(), "native encoder");
+            return e.supports_rfi();
+        }
+    }
+    false
 }
 
 /// Read 4-digit PINs typed into the terminal while the host runs.

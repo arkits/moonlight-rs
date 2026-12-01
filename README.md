@@ -69,20 +69,50 @@ the client shows into the host's terminal — or run `moonlight-host pin 1234` f
 
 | option | |
 |---|---|
-| `--capture screen\|test` | Screen capture (AVFoundation / x11grab / gdigrab) or a test pattern sized to the client |
-| `--display DEV` | Capture device override, e.g. `"Capture screen 1"` (macOS) or `:1` (X11) |
+| `--capture screen\|test` | Screen capture or a test pattern sized to the client |
+| `--display DEV` | Capture device override, e.g. `"Capture screen 1"` (macOS, AVFoundation) or `:1` (X11) |
 | `--audio default\|silence\|tone\|NAME` | `default` = system mix on Windows (WASAPI loopback), silence elsewhere; or any input device whose name contains NAME (BlackHole, a PulseAudio monitor…) |
 | `--name NAME` | Name shown in clients (defaults to the hostname) |
 
-Encoders are probed at startup, hardware first: NVENC, AMF, Quick Sync, VideoToolbox, then
-x264 / x265 / SVT-AV1. Each codec found is advertised (H.264, HEVC, AV1). Streams use Sunshine's
-wire format: 20 % Reed-Solomon FEC in up to four blocks per frame, paced sending, Opus CBR with
-4+2 audio FEC, AES-GCM control and encrypted RTSP, AES-CBC audio when the client asks for it.
-Keyframes are produced on demand (the client's IDR and RFI requests).
+Use `--release` (or at least the default dev profile, which optimises the streaming crates) —
+an unoptimised build can't keep up with 60 fps.
 
-Input: CoreGraphics on macOS (grant Accessibility), `SendInput` on Windows, XTest on X11.
-Gamepads become virtual Xbox 360 pads through uinput on Linux (needs `/dev/uinput` access);
-macOS and Windows hosts ignore gamepads for now (Windows needs ViGEmBus).
+### Video pipeline per platform
+
+| | capture | encode | GPU → encoder |
+|---|---|---|---|
+| macOS | ScreenCaptureKit: WindowServer scales and converts to NV12 IOSurfaces (AVFoundation fallback) | VideoToolbox, driven directly | zero-copy |
+| Windows | DXGI desktop duplication (`ddagrab`) + `scale_d3d11` to NV12 on the GPU (`gdigrab` fallback) | NVENC / AMF take D3D11 textures; QSV and software download | zero-copy with NVENC/AMF |
+| Linux | `x11grab` | NVENC, AMF, QSV, then x264 / x265 / SVT-AV1 (no VAAPI yet) | CPU colour conversion |
+
+Capture runs on its own thread and only the newest frame is encoded; a static screen is re-sent
+at 4 fps so clients never see a dead stream. Encoders are probed at startup and each codec found
+is advertised (H.264, HEVC, AV1). Streams use Sunshine's wire format: 20 % Reed-Solomon FEC in up
+to four blocks per frame, paced blocking UDP sends, Opus CBR with 4+2 audio FEC on a steady 5 ms
+clock (high-priority thread, 1 ms timers on Windows), AES-GCM control and encrypted RTSP, AES-CBC
+audio when the client asks for it.
+
+**Loss recovery.** On macOS the host advertises reference-frame invalidation: VideoToolbox runs in
+low-latency mode with long-term references, and when the client reports lost frames the next frame
+predicts from a reference the client is known to have — a small P-frame instead of a keyframe.
+(moonlight-qt and this client use it for HEVC/AV1 on VideoToolbox decoders.) Other encoders answer
+invalidation requests with a keyframe.
+
+The host logs a line every 5 s while streaming — `video fps=… encode_ms=… send_ms=… mbps=…
+keyframes=… recoveries=…` — which is the first thing to check when a stream stutters.
+
+### Input
+
+CoreGraphics on macOS (grant Accessibility), `SendInput` on Windows, XTest on X11 (text input
+included: characters missing from the layout are typed through temporarily remapped keycodes).
+
+Gamepads:
+- **Linux:** virtual Xbox 360 pads through uinput (needs `/dev/uinput` access).
+- **Windows:** virtual Xbox 360 pads through [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases)
+  (install the driver); game rumble is sent back to the client.
+- **macOS:** a virtual HID gamepad through `IOHIDUserDevice`, which macOS only permits for binaries
+  signed with Apple's `com.apple.developer.hid.virtual.device` entitlement. Unsigned builds log a
+  warning and ignore gamepads.
 
 Apps live in the host state file (`host.json` in the platform config dir, or
 `$MOONLIGHT_HOST_STATE`). The default is `Desktop`; add entries like

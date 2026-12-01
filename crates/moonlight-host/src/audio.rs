@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use audiopus_sys as opus;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use crossbeam_channel::{Receiver, RecvTimeoutError};
 use moonlight_stream::crypto::StreamCipher;
 use moonlight_stream::fec::{self, AUDIO_PARITY, Matrix};
 
@@ -75,16 +74,22 @@ impl Drop for OpusEncoder {
     }
 }
 
-/// Where PCM comes from. Captured audio arrives as interleaved f32 at 48 kHz
-/// with the stream's channel count.
+/// Captured PCM (interleaved f32, 48 kHz, stream channel count), filled by the
+/// device callback and drained by the sender's clock.
+type Ring = Arc<std::sync::Mutex<std::collections::VecDeque<f32>>>;
+
+/// Where PCM comes from. The sender runs on its own steady clock (one packet
+/// every `packet_ms`), so packet timing never depends on when — or whether —
+/// the device delivers data. WASAPI loopback, for one, delivers nothing at all
+/// while the system is silent.
 enum Source {
-    Generated { tone: bool, phase: f32, next: Instant },
-    Captured { rx: Receiver<Vec<f32>>, pending: Vec<f32>, _stream: cpal::Stream },
+    Generated { tone: bool, phase: f32 },
+    Captured { ring: Ring, primed: bool, _stream: cpal::Stream },
 }
 
 impl Source {
     fn open(spec: &str, channels: usize) -> anyhow::Result<Self> {
-        let generated = |tone| Source::Generated { tone, phase: 0.0, next: Instant::now() };
+        let generated = |tone| Source::Generated { tone, phase: 0.0 };
         match spec {
             "silence" => Ok(generated(false)),
             "tone" => Ok(generated(true)),
@@ -100,15 +105,10 @@ impl Source {
         }
     }
 
-    /// Fill `frame` (frame_size × channels samples); paces generated audio in real time.
-    fn read(&mut self, frame: &mut [f32], channels: usize, frame_ms: u32, shared: &Shared) -> bool {
+    /// Fill `frame` (one packet's worth) without blocking.
+    fn read(&mut self, frame: &mut [f32], channels: usize) {
         match self {
-            Source::Generated { tone, phase, next } => {
-                let now = Instant::now();
-                if *next > now {
-                    std::thread::sleep(*next - now);
-                }
-                *next = (*next).max(now - Duration::from_millis(50)) + Duration::from_millis(frame_ms as u64);
+            Source::Generated { tone, phase } => {
                 for s in frame.chunks_exact_mut(channels) {
                     let v = if *tone { (*phase * std::f32::consts::TAU).sin() * 0.2 } else { 0.0 };
                     *phase = (*phase + 440.0 / SAMPLE_RATE as f32).fract();
@@ -118,31 +118,31 @@ impl Source {
                         s[1] = v;
                     }
                 }
-                true
             }
-            Source::Captured { rx, pending, .. } => {
-                while pending.len() < frame.len() {
-                    if shared.stopping() {
-                        return false;
+            Source::Captured { ring, primed, .. } => {
+                let mut ring = ring.lock().unwrap();
+                let n = frame.len();
+                // Keep ~2 packets queued to absorb callback jitter (devices hand over
+                // 10 ms chunks); never let it grow past ~6 packets of latency.
+                if ring.len() > n * 6 {
+                    let excess = ring.len() - n * 2;
+                    ring.drain(..excess - excess % channels);
+                }
+                if !*primed && ring.len() >= n * 2 {
+                    *primed = true;
+                }
+                if *primed && ring.len() >= n {
+                    for (d, s) in frame.iter_mut().zip(ring.drain(..n)) {
+                        *d = s;
                     }
-                    match rx.recv_timeout(Duration::from_millis(100)) {
-                        Ok(chunk) => pending.extend_from_slice(&chunk),
-                        Err(RecvTimeoutError::Timeout) => {
-                            // Device delivers nothing while idle on some systems: send silence.
-                            pending.resize(pending.len().max(frame.len()), 0.0);
-                        }
-                        Err(RecvTimeoutError::Disconnected) => return false,
+                } else {
+                    // Underrun (or silence from a loopback device): send silence and
+                    // re-prime so the next sound starts with a little headroom.
+                    frame.fill(0.0);
+                    if ring.len() < n {
+                        *primed = false;
                     }
                 }
-                frame.copy_from_slice(&pending[..frame.len()]);
-                pending.drain(..frame.len());
-                // Don't let latency build up if we fall behind.
-                let max = frame.len() * 8;
-                if pending.len() > max {
-                    let excess = pending.len() - frame.len();
-                    pending.drain(..excess - excess % channels);
-                }
-                true
             }
         }
     }
@@ -168,7 +168,8 @@ fn capture(spec: &str, channels: usize) -> anyhow::Result<Source> {
     let dev_rate = config.sample_rate().0;
     tracing::info!(device = %name, dev_channels, dev_rate, "audio capture");
 
-    let (tx, rx) = crossbeam_channel::bounded::<Vec<f32>>(64);
+    let ring: Ring = Default::default();
+    let sink = ring.clone();
     let mut resampler = Resampler::new(dev_rate, SAMPLE_RATE, channels);
     let mut convert = move |input: &[f32]| {
         // Remix to the stream's channel count (missing channels stay silent).
@@ -183,7 +184,12 @@ fn capture(spec: &str, channels: usize) -> anyhow::Result<Source> {
             }
         }
         let out = resampler.process(&mixed);
-        let _ = tx.try_send(out);
+        let mut ring = sink.lock().unwrap();
+        // Hard cap (~0.5 s) in case the sender stalls.
+        if ring.len() + out.len() > SAMPLE_RATE as usize / 2 * channels {
+            ring.clear();
+        }
+        ring.extend(out);
     };
     let err = |e| tracing::warn!("audio capture: {e}");
     let stream_config: cpal::StreamConfig = config.clone().into();
@@ -204,7 +210,7 @@ fn capture(spec: &str, channels: usize) -> anyhow::Result<Source> {
         f => anyhow::bail!("unsupported sample format {f:?}"),
     };
     stream.play()?;
-    Ok(Source::Captured { rx, pending: Vec::new(), _stream: stream })
+    Ok(Source::Captured { ring, primed: false, _stream: stream })
 }
 
 /// Linear-interpolation resampler (only used when the device isn't at 48 kHz).
@@ -330,7 +336,7 @@ pub fn run(sock: UdpSocket, launch: LaunchSession, params: StreamParams, opts: O
         Ok(s) => s,
         Err(e) => {
             tracing::error!("audio source: {e:#}; streaming silence");
-            Source::Generated { tone: false, phase: 0.0, next: Instant::now() }
+            Source::Generated { tone: false, phase: 0.0 }
         }
     };
     let cipher = (params.encryption & SS_ENC_AUDIO != 0).then(|| (StreamCipher::new(launch.rikey), launch.rikeyid as u32));
@@ -338,10 +344,17 @@ pub fn run(sock: UdpSocket, launch: LaunchSession, params: StreamParams, opts: O
     let mut pcm = vec![0f32; frame_size * channels];
     let mut opus_buf = vec![0u8; 4000];
     let mut packets = Vec::new();
+    crate::rt::set_thread_priority(crate::rt::Priority::Critical);
+    let interval = Duration::from_millis(params.audio_packet_ms as u64);
+    let mut next = Instant::now();
     while !shared.stopping() {
-        if !source.read(&mut pcm, channels, params.audio_packet_ms, &shared) {
-            break;
+        crate::rt::sleep_until(next);
+        next += interval;
+        // After a long stall (debugger, suspend) don't burst to catch up.
+        if Instant::now() > next + interval * 20 {
+            next = Instant::now();
         }
+        source.read(&mut pcm, channels);
         let n = match encoder.encode(&pcm, frame_size, &mut opus_buf) {
             Ok(n) => n,
             Err(e) => {

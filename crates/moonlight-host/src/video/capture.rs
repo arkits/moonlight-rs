@@ -1,15 +1,83 @@
-//! Frame sources: a synthetic test pattern and real screen capture through
-//! FFmpeg's capture devices (AVFoundation, x11grab, gdigrab).
+//! Frame sources: a synthetic test pattern and real screen capture.
+//!
+//! | platform | screen capture |
+//! |---|---|
+//! | Windows | DXGI desktop duplication (`ddagrab`), scaled + converted to NV12 on the GPU (`scale_d3d11`); `gdigrab` fallback |
+//! | macOS | ScreenCaptureKit → IOSurface NV12 at the stream size (see `sck`); AVFoundation fallback |
+//! | Linux | `x11grab` |
+//!
+//! Frames are reference-counted, so the capture thread can hand them to the
+//! encoder thread without copying pixels.
 
 use std::ffi::{CString, c_int};
 use std::ptr;
 
 use ffmpeg_sys_next as ff;
 
+/// An owned, reference-counted `AVFrame` (system memory or a hardware surface).
+pub struct AvFrame(*mut ff::AVFrame);
+
+// AVFrames are reference counted and immutable once handed over.
+unsafe impl Send for AvFrame {}
+
+impl AvFrame {
+    /// Take a new reference to `src`'s buffers.
+    pub fn new_ref(src: *const ff::AVFrame) -> Self {
+        unsafe {
+            let f = ff::av_frame_alloc();
+            ff::av_frame_ref(f, src);
+            Self(f)
+        }
+    }
+    pub fn as_ptr(&self) -> *mut ff::AVFrame {
+        self.0
+    }
+    pub fn size(&self) -> (u32, u32) {
+        unsafe { ((*self.0).width as u32, (*self.0).height as u32) }
+    }
+    pub fn format(&self) -> ff::AVPixelFormat {
+        unsafe { std::mem::transmute::<c_int, ff::AVPixelFormat>((*self.0).format) }
+    }
+    pub fn clone_ref(&self) -> Self {
+        Self::new_ref(self.0)
+    }
+}
+
+impl Drop for AvFrame {
+    fn drop(&mut self) {
+        unsafe { ff::av_frame_free(&mut self.0) };
+    }
+}
+
+/// A captured frame.
+pub enum Frame {
+    Av(AvFrame),
+    /// IOSurface-backed `CVPixelBuffer` (ScreenCaptureKit / test pattern) for VideoToolbox.
+    #[cfg(target_os = "macos")]
+    PixelBuffer(super::vt::PixelBuffer),
+}
+
+impl Frame {
+    pub fn clone_ref(&self) -> Self {
+        match self {
+            Frame::Av(f) => Frame::Av(f.clone_ref()),
+            #[cfg(target_os = "macos")]
+            Frame::PixelBuffer(p) => Frame::PixelBuffer(p.clone()),
+        }
+    }
+    pub fn size(&self) -> (u32, u32) {
+        match self {
+            Frame::Av(f) => f.size(),
+            #[cfg(target_os = "macos")]
+            Frame::PixelBuffer(p) => p.size(),
+        }
+    }
+}
+
 /// A source of video frames (any pixel format / size; the encoder scales).
 pub trait Capture: Send {
-    /// Block until the next frame is available. `frame_number` counts from 0.
-    fn next_frame(&mut self, frame_number: u64) -> *const ff::AVFrame;
+    /// Wait (up to ~100 ms) for the next frame; `None` if nothing changed meanwhile.
+    fn next_frame(&mut self) -> anyhow::Result<Option<Frame>>;
     /// Size of the captured surface (for absolute mouse mapping).
     fn size(&self) -> (u32, u32);
 }
@@ -56,8 +124,11 @@ impl TestPattern {
         }
     }
 
+    /// Draw frame `n`. The returned pointer stays valid until the next call; frames
+    /// handed out with [`AvFrame::new_ref`] are never drawn over (copy-on-write).
     pub fn next_frame(&mut self, n: u64) -> *const ff::AVFrame {
         unsafe {
+            ff::av_frame_make_writable(self.frame);
             let f = &mut *self.frame;
             let (w, h) = (self.width as usize, self.height as usize);
             let stride = f.linesize[0] as usize;
@@ -108,22 +179,27 @@ pub struct PacedPattern {
     pattern: TestPattern,
     interval: std::time::Duration,
     next: std::time::Instant,
+    n: u64,
 }
 
 impl PacedPattern {
     pub fn new(width: u32, height: u32, fps: u32) -> Self {
-        Self { pattern: TestPattern::new(width, height), interval: std::time::Duration::from_secs_f64(1.0 / fps.max(1) as f64), next: std::time::Instant::now() }
+        Self { pattern: TestPattern::new(width, height), interval: std::time::Duration::from_secs_f64(1.0 / fps.max(1) as f64), next: std::time::Instant::now(), n: 0 }
+    }
+
+    /// Wait for the next tick and draw; returns the (reused) CPU frame.
+    pub fn tick(&mut self) -> *const ff::AVFrame {
+        crate::rt::sleep_until(self.next);
+        let now = std::time::Instant::now();
+        self.next = self.next.max(now - self.interval) + self.interval;
+        self.n += 1;
+        self.pattern.next_frame(self.n)
     }
 }
 
 impl Capture for PacedPattern {
-    fn next_frame(&mut self, n: u64) -> *const ff::AVFrame {
-        let now = std::time::Instant::now();
-        if self.next > now {
-            std::thread::sleep(self.next - now);
-        }
-        self.next = self.next.max(now - self.interval) + self.interval;
-        self.pattern.next_frame(n)
+    fn next_frame(&mut self) -> anyhow::Result<Option<Frame>> {
+        Ok(Some(Frame::Av(AvFrame::new_ref(self.tick()))))
     }
     fn size(&self) -> (u32, u32) {
         (self.pattern.width, self.pattern.height)
@@ -204,16 +280,18 @@ impl ScreenCapture {
 }
 
 impl Capture for ScreenCapture {
-    fn next_frame(&mut self, _n: u64) -> *const ff::AVFrame {
+    fn next_frame(&mut self) -> anyhow::Result<Option<Frame>> {
         unsafe {
+            let mut failures = 0;
             loop {
                 let r = ff::av_read_frame(self.fmt_ctx, self.pkt);
                 if r < 0 {
-                    // Transient (EAGAIN on some devices): retry shortly; keep the last frame.
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                    if !(*self.frame).data[0].is_null() {
-                        return self.frame;
+                    // Transient (EAGAIN on some devices): retry shortly.
+                    failures += 1;
+                    if failures > 2000 {
+                        anyhow::bail!("screen capture stopped delivering frames ({r})");
                     }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
                     continue;
                 }
                 if (*self.pkt).stream_index != self.stream {
@@ -223,7 +301,9 @@ impl Capture for ScreenCapture {
                 ff::avcodec_send_packet(self.dec, self.pkt);
                 ff::av_packet_unref(self.pkt);
                 if ff::avcodec_receive_frame(self.dec, self.frame) == 0 {
-                    return self.frame;
+                    let out = AvFrame::new_ref(self.frame);
+                    ff::av_frame_unref(self.frame);
+                    return Ok(Some(Frame::Av(out)));
                 }
             }
         }
@@ -245,9 +325,119 @@ impl Drop for ScreenCapture {
 }
 
 /// Open the configured source: `test` (pattern at the client's size) or `screen`.
-pub fn open(kind: &str, display: Option<&str>, width: u32, height: u32, fps: u32) -> anyhow::Result<Box<dyn Capture>> {
-    match kind {
-        "test" => Ok(Box::new(PacedPattern::new(width, height, fps))),
-        _ => Ok(Box::new(ScreenCapture::open(display, fps)?)),
+pub fn open(kind: &str, display: Option<&str>, width: u32, height: u32, fps: u32, color: super::encoder::Colorimetry) -> anyhow::Result<Box<dyn Capture>> {
+    if kind == "test" {
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("MOONLIGHT_HOST_CPU_FRAMES").is_none() {
+            // Same IOSurface path ScreenCaptureKit uses, so VideoToolbox gets zero-copy input.
+            return Ok(Box::new(super::vt::PixelBufferPattern::new(width, height, fps)?));
+        }
+        return Ok(Box::new(PacedPattern::new(width, height, fps)));
+    }
+    #[cfg(target_os = "macos")]
+    if display.is_none() {
+        match super::sck::ScreenCaptureKit::open(width, height, fps, color) {
+            Ok(c) => return Ok(Box::new(c)),
+            Err(e) => tracing::warn!("ScreenCaptureKit unavailable ({e:#}); falling back to AVFoundation"),
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if display.is_none() {
+        // GPU path first: duplication + scale/convert on the GPU, NV12 straight to the encoder.
+        for desc in [
+            format!("ddagrab=output_idx=0:framerate={fps}:draw_mouse=1,scale_d3d11=width={width}:height={height}:format=nv12"),
+            format!("ddagrab=output_idx=0:framerate={fps}:draw_mouse=1"),
+        ] {
+            match FilterCapture::open(&desc) {
+                Ok(c) => return Ok(Box::new(c)),
+                Err(e) => tracing::warn!("{desc}: {e:#}"),
+            }
+        }
+        tracing::warn!("desktop duplication unavailable; falling back to gdigrab (slow)");
+    }
+    let _ = (width, height, color);
+    Ok(Box::new(ScreenCapture::open(display, fps)?))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Capture through a libavfilter source graph (e.g. `ddagrab` → `scale_d3d11`);
+/// frames stay on the GPU when the graph produces hardware frames.
+pub struct FilterCapture {
+    graph: *mut ff::AVFilterGraph,
+    sink: *mut ff::AVFilterContext,
+    frame: *mut ff::AVFrame,
+    size: (u32, u32),
+}
+
+unsafe impl Send for FilterCapture {}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl FilterCapture {
+    pub fn open(desc: &str) -> anyhow::Result<Self> {
+        unsafe {
+            let mut graph = ff::avfilter_graph_alloc();
+            let fail = |graph: &mut *mut ff::AVFilterGraph, msg: String| -> anyhow::Result<Self> {
+                ff::avfilter_graph_free(graph);
+                anyhow::bail!(msg)
+            };
+            let sink_filter = ff::avfilter_get_by_name(c"buffersink".as_ptr());
+            let mut sink = ptr::null_mut();
+            if ff::avfilter_graph_create_filter(&mut sink, sink_filter, c"out".as_ptr(), ptr::null(), ptr::null_mut(), graph) < 0 {
+                return fail(&mut graph, "buffersink".into());
+            }
+            let mut inputs = ff::avfilter_inout_alloc();
+            (*inputs).name = ff::av_strdup(c"out".as_ptr());
+            (*inputs).filter_ctx = sink;
+            (*inputs).pad_idx = 0;
+            (*inputs).next = ptr::null_mut();
+            let mut outputs: *mut ff::AVFilterInOut = ptr::null_mut();
+            let cdesc = CString::new(desc).unwrap();
+            let r = ff::avfilter_graph_parse_ptr(graph, cdesc.as_ptr(), &mut inputs, &mut outputs, ptr::null_mut());
+            ff::avfilter_inout_free(&mut inputs);
+            ff::avfilter_inout_free(&mut outputs);
+            if r < 0 {
+                return fail(&mut graph, format!("graph parse failed ({r})"));
+            }
+            let r = ff::avfilter_graph_config(graph, ptr::null_mut());
+            if r < 0 {
+                return fail(&mut graph, format!("graph config failed ({r})"));
+            }
+            let mut me = Self { graph, sink, frame: ff::av_frame_alloc(), size: (0, 0) };
+            // Pull one frame to learn the output size (and prove capture works).
+            let f = me.pull()?;
+            me.size = f.size();
+            tracing::info!(desc, size = ?me.size, format = ?f.format(), "GPU screen capture open");
+            Ok(me)
+        }
+    }
+
+    fn pull(&mut self) -> anyhow::Result<AvFrame> {
+        unsafe {
+            let r = ff::av_buffersink_get_frame(self.sink, self.frame);
+            if r < 0 {
+                anyhow::bail!("capture graph ended ({r})");
+            }
+            let out = AvFrame::new_ref(self.frame);
+            ff::av_frame_unref(self.frame);
+            Ok(out)
+        }
+    }
+}
+
+impl Capture for FilterCapture {
+    fn next_frame(&mut self) -> anyhow::Result<Option<Frame>> {
+        Ok(Some(Frame::Av(self.pull()?)))
+    }
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+}
+
+impl Drop for FilterCapture {
+    fn drop(&mut self) {
+        unsafe {
+            ff::av_frame_free(&mut self.frame);
+            ff::avfilter_graph_free(&mut self.graph);
+        }
     }
 }

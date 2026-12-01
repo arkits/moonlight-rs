@@ -14,6 +14,7 @@ fn main() {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
     use gpui::{
         AppContext, Application, Bounds, Context, IntoElement, ObjectFit, ParentElement, Render,
         Styled, StyledImage, VideoFrame, VideoFrameData, Window, WindowBounds, WindowOptions, div,

@@ -79,6 +79,8 @@ pub struct Shared {
     pub stop: AtomicBool,
     /// The client wants a keyframe.
     pub idr: AtomicBool,
+    /// The client lost frames `start..=end` and asks the encoder to stop referencing them.
+    pub rfi: Mutex<Option<(u32, u32)>>,
     /// Set by a media thread that failed: the control thread reports it and ends the session.
     pub fatal: Mutex<Option<u32>>,
     /// Captured surface size, for absolute mouse positions.
@@ -158,11 +160,13 @@ pub fn start(host: Arc<Host>, launch: LaunchSession, params: StreamParams) -> an
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
         idr: AtomicBool::new(true),
+        rfi: Mutex::new(None),
         fatal: Mutex::new(None),
         capture_size: Mutex::new((params.width, params.height)),
         started: Instant::now(),
     });
     let (input_tx, input_rx) = crossbeam_channel::unbounded();
+    let (feedback_tx, feedback_rx) = crossbeam_channel::unbounded();
     let mut threads = Vec::new();
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(f);
 
@@ -176,11 +180,11 @@ pub fn start(host: Arc<Host>, launch: LaunchSession, params: StreamParams) -> an
     }
     {
         let (shared, launch, params) = (shared.clone(), launch.clone(), params.clone());
-        threads.push(spawn("host-control", Box::new(move || crate::control::run(control_sock, launch, params, shared, input_tx)))?);
+        threads.push(spawn("host-control", Box::new(move || crate::control::run(control_sock, launch, params, shared, input_tx, feedback_rx)))?);
     }
     {
         let shared = shared.clone();
-        threads.push(spawn("host-input", Box::new(move || crate::input::run(input_rx, shared)))?);
+        threads.push(spawn("host-input", Box::new(move || crate::input::run(input_rx, shared, feedback_tx)))?);
     }
     Ok(StreamHandle { shared, threads })
 }

@@ -72,6 +72,18 @@ machines are sans-IO and tested end-to-end against each other, including the wro
    (NVENC/AMF/QSV/VideoToolbox → x264/x265/SVT-AV1) → Sunshine-layout packetizer with RS FEC,
    Opus CBR with 4+2 FEC and optional AES-CBC, input injection (CoreGraphics, SendInput, XTest,
    uinput gamepads), mDNS. Verified with this repo's client and moonlight-qt.
-9. Next: HDR/10-bit (P010 render + Main10 encode), reference frame invalidation in the host
-   (NVENC/AMF), zero-copy capture (ScreenCaptureKit, DXGI duplication, KMS/PipeWire) feeding
-   hardware encoders without a CPU colour conversion, virtual gamepads on Windows (ViGEmBus)
+9. ✅ Host performance: capture thread + latest-frame handoff, GPU capture (ScreenCaptureKit
+   IOSurfaces → VideoToolbox on macOS; DXGI duplication + `scale_d3d11` → NVENC/AMF on Windows),
+   direct VideoToolbox encoder with LTR-based reference frame invalidation, clock-driven audio,
+   blocking paced UDP sends, real-time thread priorities; X11 text input; virtual gamepads on
+   Windows (ViGEmBus, with rumble) and macOS (IOHIDUserDevice, entitlement required)
+
+## TODO
+
+- **HDR / 10-bit**: P010 render path in the client; Main10 / AV1 10-bit encode with HDR
+  metadata (`0x010e` HDR mode message, SS_HDR_METADATA) and HDR capture in the host
+  (ScreenCaptureKit `kCVPixelFormatType_420YpCbCr10BiPlanarFullRange`, DXGI FP16 duplication).
+- Reference frame invalidation for NVENC / AMF / x264 (needs their native APIs; FFmpeg doesn't
+  expose `nvEncInvalidateRefFrames` or `x264_encoder_invalidate_reference`).
+- Linux zero-copy capture (KMS / PipeWire DMA-BUF → VAAPI / NVENC) and VAAPI encoding.
+- Rumble from uinput pads on Linux (`EV_FF` upload handling) and from the macOS HID pad.

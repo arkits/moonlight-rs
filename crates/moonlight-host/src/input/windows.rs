@@ -1,6 +1,12 @@
 //! Windows input injection with `SendInput` (virtual-key codes pass straight through).
 
-use super::{InputEvent, Injector};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crossbeam_channel::Sender;
+
+use super::vigem::{Bus, Pad};
+use super::{Feedback, InputEvent, Injector};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -62,8 +68,41 @@ const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 const MAPVK_VK_TO_VSC: u32 = 0;
 
-#[derive(Default)]
-pub struct WinInjector;
+pub struct WinInjector {
+    feedback: Sender<Feedback>,
+    /// `None` once we know ViGEmBus is missing (don't retry every report).
+    bus: Option<Option<Arc<Bus>>>,
+    pads: HashMap<u8, Pad>,
+}
+
+impl WinInjector {
+    pub fn new(feedback: Sender<Feedback>) -> Self {
+        Self { feedback, bus: None, pads: HashMap::new() }
+    }
+
+    fn pad(&mut self, index: u8) -> Option<&Pad> {
+        if !self.pads.contains_key(&index) {
+            let bus = self.bus.get_or_insert_with(|| match Bus::open() {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    tracing::warn!("virtual gamepads unavailable: {e:#}");
+                    None
+                }
+            });
+            let bus = bus.clone()?;
+            match Pad::plug(bus, index, self.feedback.clone()) {
+                Ok(p) => {
+                    self.pads.insert(index, p);
+                }
+                Err(e) => {
+                    tracing::warn!("virtual gamepad {index}: {e:#}");
+                    return None;
+                }
+            }
+        }
+        self.pads.get(&index)
+    }
+}
 
 fn send(inputs: &[Input]) {
     unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<Input>() as i32) };
@@ -126,8 +165,15 @@ impl Injector for WinInjector {
             }
             InputEvent::Scroll(v) => send(&[mouse(0, 0, v as i32 as u32, MOUSEEVENTF_WHEEL)]),
             InputEvent::HScroll(v) => send(&[mouse(0, 0, v as i32 as u32, MOUSEEVENTF_HWHEEL)]),
-            InputEvent::Gamepad(_) | InputEvent::GamepadArrival { .. } => {
-                tracing::debug!("virtual gamepads need ViGEmBus on Windows (not supported yet)");
+            InputEvent::GamepadArrival { index } => {
+                let _ = self.pad(index);
+            }
+            InputEvent::Gamepad(s) => {
+                // Controllers whose bit left the mask were unplugged.
+                self.pads.retain(|i, _| s.active_mask & (1 << i) != 0);
+                if let Some(p) = self.pad(s.index) {
+                    p.update(&s);
+                }
             }
         }
     }

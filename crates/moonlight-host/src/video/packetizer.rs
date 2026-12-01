@@ -22,6 +22,8 @@ const FLAG_SOF: u8 = 0x4;
 
 pub const FRAME_P: u8 = 1;
 pub const FRAME_IDR: u8 = 2;
+/// P-frame that no longer references invalidated frames.
+pub const FRAME_RFI: u8 = 5;
 
 pub struct Packetizer {
     /// Negotiated `x-nv-video[0].packetSize` (payload incl. NV header).
@@ -41,7 +43,6 @@ impl Packetizer {
         self.packet_size + RTP_LEN
     }
 
-    #[cfg(test)]
     /// Next frame index to be sent (starts at 1, as clients expect).
     pub fn frame_index(&self) -> u32 {
         self.frame_index
@@ -65,10 +66,18 @@ impl Packetizer {
         hdr[4..6].copy_from_slice(&(last_len as u16).to_le_bytes());
         let chunks = total.div_ceil(payload_bs);
         let mut payload = Vec::with_capacity(chunks * blocksize);
-        let mut src = hdr.iter().chain(au.iter()).copied();
-        for _ in 0..chunks {
+        // Copy in slices (this runs for every byte of video).
+        let mut rest: &[u8] = au;
+        for c in 0..chunks {
             payload.extend_from_slice(&[0u8; HEADER_LEN]);
-            payload.extend(src.by_ref().take(payload_bs));
+            let mut room = payload_bs;
+            if c == 0 {
+                payload.extend_from_slice(&hdr);
+                room -= hdr.len();
+            }
+            let take = room.min(rest.len());
+            payload.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
         }
 
         let mut fec_pct = self.fec_percentage;

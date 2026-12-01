@@ -77,6 +77,14 @@ opt-level = 0
 # ...but optimize dependencies: RSA keygen / bigint math and gpui are painfully slow at -O0.
 opt-level = 2
 
+# The streaming hot paths (FEC, packetizing, audio) are too slow unoptimised for
+# real-time 60 fps, even in a debug build.
+[profile.dev.package.moonlight-stream]
+opt-level = 2
+
+[profile.dev.package.moonlight-host]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

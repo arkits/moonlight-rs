@@ -19,6 +19,9 @@ pub struct LinuxInjector {
     scroll: i32,
     hscroll: i32,
     pads: HashMap<u8, Option<Gamepad>>,
+    spares: Option<Vec<u8>>,
+    /// `(keysym, keycode)` currently mapped onto spare keycodes, oldest first.
+    remapped: Vec<(u64, u8)>,
 }
 
 unsafe impl Send for LinuxInjector {}
@@ -31,7 +34,96 @@ impl LinuxInjector {
         if display.is_null() {
             anyhow::bail!("cannot open X display (is DISPLAY set?)");
         }
-        Ok(Self { xlib, xtest, display, scroll: 0, hscroll: 0, pads: HashMap::new() })
+        Ok(Self { xlib, xtest, display, scroll: 0, hscroll: 0, pads: HashMap::new(), spares: None, remapped: Vec::new() })
+    }
+
+    /// Type one character: through its key when the layout has one (with Shift
+    /// for the second level), otherwise by mapping it onto a spare keycode.
+    fn type_char(&mut self, ch: char) {
+        let cp = ch as u32;
+        let sym: u64 = match ch {
+            '\n' | '\r' => 0xFF0D,
+            '\t' => 0xFF09,
+            _ if matches!(cp, 0x20..=0x7E | 0xA0..=0xFF) => cp as u64,
+            _ => 0x0100_0000 | cp as u64,
+        };
+        let d = self.display;
+        unsafe {
+            let code = (self.xlib.XKeysymToKeycode)(d, sym);
+            if code != 0 {
+                let level0 = (self.xlib.XKeycodeToKeysym)(d, code, 0);
+                let level1 = (self.xlib.XKeycodeToKeysym)(d, code, 1);
+                if level0 == sym || level1 == sym {
+                    let shift = (self.xlib.XKeysymToKeycode)(d, 0xFFE1);
+                    let need_shift = level0 != sym;
+                    if need_shift {
+                        (self.xtest.XTestFakeKeyEvent)(d, shift as u32, 1, 0);
+                    }
+                    (self.xtest.XTestFakeKeyEvent)(d, code as u32, 1, 0);
+                    (self.xtest.XTestFakeKeyEvent)(d, code as u32, 0, 0);
+                    if need_shift {
+                        (self.xtest.XTestFakeKeyEvent)(d, shift as u32, 0, 0);
+                    }
+                    return;
+                }
+            }
+            // Apps resolve keycodes when they process the event, so the remap has to
+            // outlive the key press: keep a few around, recycling the oldest.
+            let code = match self.remapped.iter().position(|&(s, _)| s == sym) {
+                Some(i) => self.remapped[i].1,
+                None => {
+                    let Some(code) = self.claim_spare() else {
+                        return tracing::debug!(?ch, "no spare keycode to type with");
+                    };
+                    let mut syms = [sym, sym];
+                    (self.xlib.XChangeKeyboardMapping)(d, code as c_int, 2, syms.as_mut_ptr(), 1);
+                    (self.xlib.XSync)(d, 0);
+                    self.remapped.push((sym, code));
+                    code
+                }
+            };
+            (self.xtest.XTestFakeKeyEvent)(d, code as u32, 1, 0);
+            (self.xtest.XTestFakeKeyEvent)(d, code as u32, 0, 0);
+        }
+    }
+
+    /// A keycode for a new remap: an unused spare, or the least recently mapped one.
+    fn claim_spare(&mut self) -> Option<u8> {
+        if self.spares.is_none() {
+            self.spares = Some(self.find_spares());
+        }
+        let spares = self.spares.as_ref().unwrap();
+        if let Some(&c) = spares.iter().find(|c| !self.remapped.iter().any(|(_, r)| r == *c)) {
+            return Some(c);
+        }
+        if self.remapped.is_empty() {
+            return None;
+        }
+        Some(self.remapped.remove(0).1)
+    }
+
+    /// Keycodes with no symbols bound (up to 8), for temporary remaps.
+    fn find_spares(&self) -> Vec<u8> {
+        unsafe {
+            let (mut min, mut max) = (0, 0);
+            (self.xlib.XDisplayKeycodes)(self.display, &mut min, &mut max);
+            let mut per = 0;
+            let map = (self.xlib.XGetKeyboardMapping)(self.display, min as u8, max - min + 1, &mut per);
+            if map.is_null() {
+                return Vec::new();
+            }
+            let found = (min..=max)
+                .rev()
+                .filter(|&code| {
+                    let base = ((code - min) * per) as usize;
+                    (0..per as usize).all(|i| *map.add(base + i) == 0)
+                })
+                .take(8)
+                .map(|c| c as u8)
+                .collect();
+            (self.xlib.XFree)(map as *mut _);
+            found
+        }
     }
 
     fn click(&self, button: u32) {
@@ -62,7 +154,14 @@ impl LinuxInjector {
 
 impl Drop for LinuxInjector {
     fn drop(&mut self) {
-        unsafe { (self.xlib.XCloseDisplay)(self.display) };
+        unsafe {
+            for &(_, code) in &self.remapped {
+                let mut none = [0u64, 0u64];
+                (self.xlib.XChangeKeyboardMapping)(self.display, code as c_int, 2, none.as_mut_ptr(), 1);
+            }
+            (self.xlib.XSync)(self.display, 0);
+            (self.xlib.XCloseDisplay)(self.display)
+        };
     }
 }
 
@@ -81,7 +180,11 @@ impl Injector for LinuxInjector {
                     }
                 }
             }
-            InputEvent::Text(_) => tracing::debug!("text input is not supported on X11 hosts yet"),
+            InputEvent::Text(ref text) => {
+                for ch in text.chars() {
+                    self.type_char(ch);
+                }
+            }
             InputEvent::MouseMove { dx, dy } => {
                 // x11-dl's XTestFakeRelativeMotionEvent binding doesn't match libXtst's
                 // signature, so move relative to the queried pointer position instead.

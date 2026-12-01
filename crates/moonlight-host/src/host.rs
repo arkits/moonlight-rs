@@ -48,6 +48,8 @@ pub struct Host {
     pub options: Options,
     /// Codecs we can encode (`ServerCodecModeSupport` bits).
     pub codec_support: u32,
+    /// The encoder can recover from loss without keyframes (reference frame invalidation).
+    pub rfi: bool,
     /// In-flight pairing handshakes, by client uniqueid.
     pub pairing: Mutex<HashMap<String, ServerPairing<'static>>>,
     /// PINs entered by the operator (stdin / `/pin`).
@@ -62,7 +64,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(state: HostState, state_path: PathBuf, options: Options, codec_support: u32) -> anyhow::Result<Arc<Self>> {
+    pub fn new(state: HostState, state_path: PathBuf, options: Options, codec_support: u32, rfi: bool) -> anyhow::Result<Arc<Self>> {
         let identity: &'static Identity = Box::leak(Box::new(Identity::from_stored(state.identity.clone())?));
         let (pin_tx, _) = tokio::sync::watch::channel(None);
         Ok(Arc::new(Self {
@@ -71,6 +73,7 @@ impl Host {
             state_path,
             options,
             codec_support,
+            rfi,
             pairing: Mutex::new(HashMap::new()),
             pin_tx,
             launch: Mutex::new(None),

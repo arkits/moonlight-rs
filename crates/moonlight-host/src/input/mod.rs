@@ -13,7 +13,11 @@ use crate::stream::Shared;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
+mod mac_gamepad;
+#[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod vigem;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -104,6 +108,14 @@ impl InputEvent {
     }
 }
 
+/// Host → client messages produced by input backends.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feedback {
+    /// Gamepad rumble: motor strengths 0..=65535.
+    Rumble { index: u8, low: u16, high: u16 },
+}
+
 /// Platform input backend.
 pub trait Injector {
     fn inject(&mut self, ev: &InputEvent, screen: (u32, u32));
@@ -116,11 +128,13 @@ impl Injector for NullInjector {
     }
 }
 
-fn platform_injector() -> Box<dyn Injector> {
+fn platform_injector(feedback: crossbeam_channel::Sender<Feedback>) -> Box<dyn Injector> {
+    #[cfg(target_os = "linux")]
+    let _ = feedback;
     #[cfg(target_os = "macos")]
-    return Box::new(macos::MacInjector::new());
+    return Box::new(macos::MacInjector::new(feedback));
     #[cfg(target_os = "windows")]
-    return Box::new(windows::WinInjector::default());
+    return Box::new(windows::WinInjector::new(feedback));
     #[cfg(target_os = "linux")]
     return match linux::LinuxInjector::new() {
         Ok(i) => Box::new(i),
@@ -133,8 +147,8 @@ fn platform_injector() -> Box<dyn Injector> {
     Box::new(NullInjector)
 }
 
-pub fn run(rx: Receiver<InputEvent>, shared: Arc<Shared>) {
-    let mut injector = if std::env::var_os("MOONLIGHT_HOST_NO_INPUT").is_some() { Box::new(NullInjector) } else { platform_injector() };
+pub fn run(rx: Receiver<InputEvent>, shared: Arc<Shared>, feedback: crossbeam_channel::Sender<Feedback>) {
+    let mut injector = if std::env::var_os("MOONLIGHT_HOST_NO_INPUT").is_some() { Box::new(NullInjector) } else { platform_injector(feedback) };
     while !shared.stopping() {
         match rx.recv_timeout(std::time::Duration::from_millis(100)) {
             Ok(ev) => {

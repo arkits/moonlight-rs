@@ -10,6 +10,8 @@ use std::ptr;
 
 use ffmpeg_sys_next as ff;
 
+use super::capture::{AvFrame, Frame};
+
 /// `SWS_BILINEAR`: a `#define` before FFmpeg 8, an enum after — same value.
 const SWS_BILINEAR: c_int = 2;
 
@@ -76,16 +78,92 @@ pub struct EncoderConfig {
 pub struct EncodedFrame<'a> {
     pub data: &'a [u8],
     pub keyframe: bool,
+    /// First frame after a reference invalidation (it no longer references lost frames).
+    pub recovery: bool,
+}
+
+/// What the client needs from the next frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    None,
+    /// A full keyframe.
+    Idr,
+    /// Stop referencing frames `start..=end` (protocol frame indices); encoders
+    /// that can't do that send a keyframe instead.
+    Invalidate { start: u32, end: u32 },
+}
+
+/// A video encoder backend.
+pub trait VideoEncoder: Send {
+    fn name(&self) -> &str;
+    /// Encode `frame`, which will carry protocol frame index `index`.
+    fn encode(&mut self, frame: &Frame, index: u32, req: Request, out: &mut dyn FnMut(EncodedFrame)) -> anyhow::Result<()>;
+    /// Can honour [`Request::Invalidate`] without a keyframe.
+    fn supports_rfi(&self) -> bool {
+        false
+    }
+}
+
+/// Open the best encoder for this frame source: VideoToolbox directly on macOS
+/// (zero-copy IOSurfaces, low-latency rate control, LTR-based recovery), FFmpeg otherwise.
+pub fn open_for(cfg: EncoderConfig, first: &Frame) -> anyhow::Result<Box<dyn VideoEncoder>> {
+    #[cfg(target_os = "macos")]
+    if cfg.codec != Codec::Av1 && std::env::var_os("MOONLIGHT_HOST_FFMPEG_ENCODER").is_none() {
+        match super::vt::VtEncoder::open(cfg) {
+            Ok(e) => return Ok(Box::new(e)),
+            Err(e) => tracing::warn!("VideoToolbox encoder: {e:#}; using FFmpeg"),
+        }
+    }
+    let hw = match first {
+        Frame::Av(f) => HwInput::from_frame(f),
+        #[cfg(target_os = "macos")]
+        Frame::PixelBuffer(_) => None,
+    };
+    Ok(Box::new(Encoder::open_input(cfg, hw)?))
+}
+
+/// A GPU surface format the capture produces, which some encoders take directly.
+#[derive(Clone, Copy)]
+pub struct HwInput {
+    format: ff::AVPixelFormat,
+    frames_ctx: *mut ff::AVBufferRef,
+    sw_format: ff::AVPixelFormat,
+    width: u32,
+    height: u32,
+}
+
+impl HwInput {
+    fn from_frame(f: &AvFrame) -> Option<Self> {
+        unsafe {
+            let p = &*f.as_ptr();
+            if p.hw_frames_ctx.is_null() {
+                return None;
+            }
+            let fc = &*((*p.hw_frames_ctx).data as *const ff::AVHWFramesContext);
+            Some(Self { format: f.format(), frames_ctx: p.hw_frames_ctx, sw_format: fc.sw_format, width: p.width as u32, height: p.height as u32 })
+        }
+    }
+    /// Encoders that read this surface type natively.
+    fn accepted_by(&self, name: &str) -> bool {
+        match self.format {
+            ff::AVPixelFormat::AV_PIX_FMT_D3D11 => name.ends_with("_nvenc") || name.ends_with("_amf"),
+            _ => false,
+        }
+    }
 }
 
 pub struct Encoder {
     pub name: String,
     ctx: *mut ff::AVCodecContext,
     frame: *mut ff::AVFrame,
+    /// Download target for GPU frames going to a CPU encoder.
+    download: *mut ff::AVFrame,
     pkt: *mut ff::AVPacket,
     sws: *mut ff::SwsContext,
     pts: i64,
     color: Colorimetry,
+    /// Frames go to the encoder as GPU surfaces (no conversion).
+    hw_input: bool,
 }
 
 // The FFmpeg objects are only touched from the thread that owns the encoder.
@@ -169,13 +247,22 @@ fn tune(name: &str, priv_data: *mut std::ffi::c_void, cfg: &EncoderConfig) {
 impl Encoder {
     /// Open the first encoder for `cfg.codec` that works on this machine.
     pub fn open(cfg: EncoderConfig) -> anyhow::Result<Self> {
-        Self::open_with(cfg, cfg.codec.candidates())
+        Self::open_input(cfg, None)
     }
 
-    pub fn open_with(cfg: EncoderConfig, names: &[&str]) -> anyhow::Result<Self> {
+    /// Like [`Encoder::open`], preferring encoders that take `hw` surfaces directly.
+    pub fn open_input(cfg: EncoderConfig, hw: Option<HwInput>) -> anyhow::Result<Self> {
         let mut errors = Vec::new();
-        for name in names {
-            match Self::try_open(cfg, name) {
+        if let Some(hw) = hw {
+            for name in cfg.codec.candidates().iter().filter(|n| hw.accepted_by(n)) {
+                match Self::try_open(cfg, name, Some(hw)) {
+                    Ok(e) => return Ok(e),
+                    Err(e) => errors.push(format!("{name} (GPU input): {e}")),
+                }
+            }
+        }
+        for name in cfg.codec.candidates() {
+            match Self::try_open(cfg, name, None) {
                 Ok(e) => return Ok(e),
                 Err(e) => errors.push(format!("{name}: {e}")),
             }
@@ -183,7 +270,7 @@ impl Encoder {
         anyhow::bail!("no usable {:?} encoder ({})", cfg.codec, errors.join("; "))
     }
 
-    fn try_open(cfg: EncoderConfig, name: &str) -> anyhow::Result<Self> {
+    fn try_open(cfg: EncoderConfig, name: &str, hw: Option<HwInput>) -> anyhow::Result<Self> {
         unsafe {
             let cname = CString::new(name).unwrap();
             let codec = ff::avcodec_find_encoder_by_name(cname.as_ptr());
@@ -192,10 +279,31 @@ impl Encoder {
             }
             let pix_fmt = pick_pix_fmt(codec);
             let ctx = ff::avcodec_alloc_context3(codec);
-            let enc = Self { name: name.to_string(), ctx, frame: ff::av_frame_alloc(), pkt: ff::av_packet_alloc(), sws: ptr::null_mut(), pts: 0, color: cfg.color };
+            let enc = Self {
+                name: name.to_string(),
+                ctx,
+                frame: ff::av_frame_alloc(),
+                download: ff::av_frame_alloc(),
+                pkt: ff::av_packet_alloc(),
+                sws: ptr::null_mut(),
+                pts: 0,
+                color: cfg.color,
+                hw_input: hw.is_some(),
+            };
             let c = &mut *ctx;
             c.width = cfg.width as c_int;
             c.height = cfg.height as c_int;
+            let pix_fmt = match hw {
+                Some(hw) => {
+                    // The GPU already scaled/converted (or the encoder converts RGB itself).
+                    c.width = hw.width as c_int;
+                    c.height = hw.height as c_int;
+                    c.hw_frames_ctx = ff::av_buffer_ref(hw.frames_ctx);
+                    c.sw_pix_fmt = hw.sw_format;
+                    hw.format
+                }
+                None => pix_fmt,
+            };
             c.time_base = ff::AVRational { num: 1, den: cfg.fps as c_int };
             c.framerate = ff::AVRational { num: cfg.fps as c_int, den: 1 };
             c.pix_fmt = pix_fmt;
@@ -243,10 +351,10 @@ impl Encoder {
             f.colorspace = c.colorspace;
             f.color_primaries = c.color_primaries;
             f.color_trc = c.color_trc;
-            if ff::av_frame_get_buffer(enc.frame, 0) < 0 {
+            if hw.is_none() && ff::av_frame_get_buffer(enc.frame, 0) < 0 {
                 anyhow::bail!("frame allocation failed");
             }
-            tracing::debug!(name, ?pix_fmt, w = cfg.width, h = cfg.height, "encoder open");
+            tracing::debug!(name, ?pix_fmt, w = c.width, h = c.height, gpu_input = hw.is_some(), "encoder open");
             Ok(enc)
         }
     }
@@ -255,6 +363,25 @@ impl Encoder {
     /// called for every access unit produced (normally exactly one).
     pub fn encode(&mut self, src: *const ff::AVFrame, force_idr: bool, mut out: impl FnMut(EncodedFrame)) -> anyhow::Result<()> {
         unsafe {
+            if self.hw_input && (*src).format == (*self.ctx).pix_fmt as c_int {
+                // GPU surface straight in: just retag a new reference.
+                let f = AvFrame::new_ref(src);
+                let p = &mut *f.as_ptr();
+                p.pts = self.pts;
+                self.pts += 1;
+                p.pict_type = if force_idr { ff::AVPictureType::AV_PICTURE_TYPE_I } else { ff::AVPictureType::AV_PICTURE_TYPE_NONE };
+                return self.submit(f.as_ptr(), &mut out);
+            }
+            let mut src = src;
+            if !(*src).hw_frames_ctx.is_null() {
+                // GPU frame for a CPU encoder: download first.
+                ff::av_frame_unref(self.download);
+                let r = ff::av_hwframe_transfer_data(self.download, src, 0);
+                if r < 0 {
+                    anyhow::bail!("GPU frame download: {}", err_str(r));
+                }
+                src = self.download;
+            }
             if ff::av_frame_make_writable(self.frame) < 0 {
                 anyhow::bail!("encoder frame not writable");
             }
@@ -277,7 +404,13 @@ impl Encoder {
             } else {
                 dst.flags &= !(ff::AV_FRAME_FLAG_KEY as c_int);
             }
-            let r = ff::avcodec_send_frame(self.ctx, self.frame);
+            self.submit(self.frame, &mut out)
+        }
+    }
+
+    unsafe fn submit(&mut self, frame: *mut ff::AVFrame, out: &mut impl FnMut(EncodedFrame)) -> anyhow::Result<()> {
+        unsafe {
+            let r = ff::avcodec_send_frame(self.ctx, frame);
             if r < 0 {
                 anyhow::bail!("avcodec_send_frame: {}", err_str(r));
             }
@@ -291,10 +424,27 @@ impl Encoder {
                 }
                 let p = &*self.pkt;
                 let data = std::slice::from_raw_parts(p.data, p.size as usize);
-                out(EncodedFrame { data, keyframe: p.flags & ff::AV_PKT_FLAG_KEY as c_int != 0 });
+                out(EncodedFrame { data, keyframe: p.flags & ff::AV_PKT_FLAG_KEY as c_int != 0, recovery: false });
                 ff::av_packet_unref(self.pkt);
             }
             Ok(())
+        }
+    }
+}
+
+impl VideoEncoder for Encoder {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn encode(&mut self, frame: &Frame, _index: u32, req: Request, out: &mut dyn FnMut(EncodedFrame)) -> anyhow::Result<()> {
+        let force_idr = req != Request::None;
+        match frame {
+            Frame::Av(f) => Encoder::encode(self, f.as_ptr(), force_idr, out),
+            #[cfg(target_os = "macos")]
+            Frame::PixelBuffer(pb) => {
+                let f = pb.to_avframe()?;
+                Encoder::encode(self, f.as_ptr(), force_idr, out)
+            }
         }
     }
 }
@@ -304,6 +454,7 @@ impl Drop for Encoder {
         unsafe {
             ff::avcodec_free_context(&mut self.ctx);
             ff::av_frame_free(&mut self.frame);
+            ff::av_frame_free(&mut self.download);
             ff::av_packet_free(&mut self.pkt);
             if !self.sws.is_null() {
                 ff::sws_freeContext(self.sws);

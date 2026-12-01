@@ -77,6 +77,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let start = Instant::now();
     let mut last = None;
+    let text = std::env::var("TEXT").ok();
+    let mut typed = false;
     let mut events = Vec::new();
     while start.elapsed() < Duration::from_secs(secs) {
         if let Ok(ev) = session.events.recv_timeout(Duration::from_millis(50)) {
@@ -84,6 +86,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // Exercise the input path (the host logs or injects it).
         session.input.mouse_move(1, 0);
+        if let (Some(t), false) = (&text, typed)
+            && start.elapsed() > Duration::from_secs(2)
+        {
+            session.input.text(t);
+            typed = true;
+        }
         if let Some(f) = sink.take() {
             last = Some(f);
         }

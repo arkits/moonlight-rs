@@ -11,7 +11,7 @@ use moonlight_stream::crypto::{StreamCipher, TAG_LEN, tagged_iv};
 use rusty_enet as enet;
 
 use crate::host::LaunchSession;
-use crate::input::InputEvent;
+use crate::input::{Feedback, InputEvent};
 use crate::rtsp::SS_ENC_CONTROL_V2;
 use crate::stream::{Shared, StreamParams};
 
@@ -21,6 +21,7 @@ const PTYPE_REQUEST_IDR: u16 = 0x0302;
 const PTYPE_START_A: u16 = 0x0305;
 const PTYPE_INPUT: u16 = 0x0206;
 const PTYPE_TERMINATION: u16 = 0x0109;
+const PTYPE_RUMBLE: u16 = 0x010b;
 const PTYPE_ENCRYPTED: u16 = 0x0001;
 /// `0x80030023`: the host ended the session normally.
 pub const TERM_GRACEFUL: u32 = 0x8003_0023;
@@ -82,7 +83,7 @@ impl Framer {
     }
 }
 
-pub fn run(sock: UdpSocket, launch: LaunchSession, params: StreamParams, shared: Arc<Shared>, input: Sender<InputEvent>) {
+pub fn run(sock: UdpSocket, launch: LaunchSession, params: StreamParams, shared: Arc<Shared>, input: Sender<InputEvent>, feedback: crossbeam_channel::Receiver<Feedback>) {
     let cipher = (params.encryption & SS_ENC_CONTROL_V2 != 0).then(|| StreamCipher::new(launch.rikey));
     let mut framer = Framer::new(cipher);
     let mut host = match enet::Host::new(sock, enet::HostSettings { peer_limit: 4, channel_limit: CHANNEL_COUNT, ..Default::default() }) {
@@ -125,6 +126,22 @@ pub fn run(sock: UdpSocket, launch: LaunchSession, params: StreamParams, shared:
         }
 
         let mut idle = true;
+        if let Some(id) = peer {
+            let mut sent = false;
+            while let Ok(Feedback::Rumble { index, low, high }) = feedback.try_recv() {
+                // 4 unused bytes, then controller, low-frequency and high-frequency motors (LE16).
+                let mut p = vec![0u8; 4];
+                for v in [index as u16, low, high] {
+                    p.extend_from_slice(&v.to_le_bytes());
+                }
+                let msg = framer.seal(PTYPE_RUMBLE, &p);
+                let _ = host.peer_mut(id).send(1, &enet::Packet::reliable(msg.as_slice()));
+                sent = true;
+            }
+            if sent {
+                host.flush();
+            }
+        }
         loop {
             let event = match host.service() {
                 Ok(Some(e)) => e,
@@ -170,8 +187,19 @@ fn handle(ptype: u16, payload: &[u8], shared: &Shared, input: &Sender<InputEvent
             shared.idr.store(true, Ordering::Relaxed);
         }
         PTYPE_INVALIDATE_REFS => {
-            // Our encoders can't invalidate references; a keyframe always recovers.
-            shared.idr.store(true, Ordering::Relaxed);
+            // LE64 first, LE64 last, LE64 reserved. Merge with a pending request.
+            let le = |o: usize| payload.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as u32);
+            match (le(0), le(8)) {
+                (Some(start), Some(end)) => {
+                    tracing::debug!(start, end, "client asked to invalidate reference frames");
+                    let mut rfi = shared.rfi.lock().unwrap();
+                    *rfi = Some(match *rfi {
+                        Some((s, e)) => (s.min(start), e.max(end)),
+                        None => (start, end),
+                    });
+                }
+                _ => shared.idr.store(true, Ordering::Relaxed),
+            }
         }
         PTYPE_INPUT => {
             if let Some(ev) = InputEvent::parse(payload) {

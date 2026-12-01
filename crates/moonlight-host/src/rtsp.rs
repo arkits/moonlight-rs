@@ -210,6 +210,9 @@ fn describe(host: &Host) -> String {
     sdp.push_str("a=x-ss-general.featureFlags:0\r\n");
     sdp.push_str(&format!("a=x-ss-general.encryptionSupported:{}\r\n", SS_ENC_CONTROL_V2 | SS_ENC_AUDIO));
     sdp.push_str(&format!("a=x-ss-general.encryptionRequested:{}\r\n", SS_ENC_CONTROL_V2));
+    if host.rfi {
+        sdp.push_str("a=x-nv-video[0].refPicInvalidation:1\r\n");
+    }
     if scm.intersects(S::HEVC | S::HEVC_MAIN10) {
         sdp.push_str("sprop-parameter-sets=AAAAAU\r\n");
     }

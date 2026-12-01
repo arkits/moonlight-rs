@@ -43,7 +43,7 @@ unsafe extern "C" {
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFRelease(r: Ref);
+    fn CFRelease(r: *const c_void);
 }
 
 const HID_SYSTEM_STATE: i32 = 1;
@@ -73,6 +73,8 @@ const OTHER_DRAGGED: u32 = 27;
 
 pub struct MacInjector {
     source: Ref,
+    /// Virtual pads by index; `None` = creation failed (don't retry).
+    pads: std::collections::HashMap<u8, Option<super::mac_gamepad::HidGamepad>>,
     /// Pressed mouse buttons (bit n = Moonlight button n).
     buttons: u8,
     flags: u64,
@@ -81,8 +83,19 @@ pub struct MacInjector {
 unsafe impl Send for MacInjector {}
 
 impl MacInjector {
-    pub fn new() -> Self {
-        Self { source: unsafe { CGEventSourceCreate(HID_SYSTEM_STATE) }, buttons: 0, flags: 0 }
+    pub fn new(_feedback: crossbeam_channel::Sender<super::Feedback>) -> Self {
+        Self { source: unsafe { CGEventSourceCreate(HID_SYSTEM_STATE) }, pads: Default::default(), buttons: 0, flags: 0 }
+    }
+
+    fn pad(&mut self, index: u8) -> Option<&super::mac_gamepad::HidGamepad> {
+        self.pads
+            .entry(index)
+            .or_insert_with(|| {
+                super::mac_gamepad::HidGamepad::create(index)
+                    .map_err(|e| tracing::warn!("virtual gamepad {index}: {e:#}"))
+                    .ok()
+            })
+            .as_ref()
     }
 
     fn post(&self, ev: Ref) {
@@ -204,8 +217,14 @@ impl Injector for MacInjector {
             }
             InputEvent::Scroll(v) => self.post(unsafe { CGEventCreateScrollWheelEvent2(self.source, SCROLL_UNIT_PIXEL, 1, v as i32 / 3, 0, 0) }),
             InputEvent::HScroll(v) => self.post(unsafe { CGEventCreateScrollWheelEvent2(self.source, SCROLL_UNIT_PIXEL, 2, 0, -(v as i32) / 3, 0) }),
-            InputEvent::Gamepad(_) | InputEvent::GamepadArrival { .. } => {
-                tracing::debug!("gamepads are not supported on macOS hosts");
+            InputEvent::GamepadArrival { index } => {
+                let _ = self.pad(index);
+            }
+            InputEvent::Gamepad(s) => {
+                self.pads.retain(|i, _| s.active_mask & (1 << i) != 0);
+                if let Some(p) = self.pad(s.index) {
+                    p.update(&s);
+                }
             }
         }
     }
