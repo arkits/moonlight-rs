@@ -42,6 +42,21 @@ State (client identity, paired hosts, settings) is stored in
 A `moonlight-host` crate (a Sunshine-compatible server) is planned. It will reuse
 `moonlight-common`, which already contains the server half of pairing.
 
+## Platforms
+
+| | Video decode | Render | Input |
+|---|---|---|---|
+| macOS | VideoToolbox (H.264/HEVC/AV1), zero-copy | gpui `surface()` | keyboard, absolute + captured mouse, SDL3 gamepads + rumble |
+| Linux | FFmpeg: VAAPI → software fallback (libdav1d for AV1) | BGRA texture | keyboard, absolute mouse, SDL3 gamepads + rumble |
+| Windows | FFmpeg: D3D11VA → software fallback | BGRA texture | keyboard, absolute mouse, SDL3 gamepads + rumble |
+
+Linux is type-checked and unit-tested in Docker (`scripts/linux-check.sh [test]`); it needs
+FFmpeg dev packages (`libavcodec-dev libswscale-dev`), ALSA and libudev. Windows is not yet
+built in CI. On macOS, `--features ffmpeg` plus `MOONLIGHT_DECODER=ffmpeg` exercises the
+FFmpeg path. Relative (captured) mouse is macOS-only for now.
+
+`cargo run -p moonlight-app --example gamepads` lists controllers and test-rumbles them.
+
 ## While streaming
 
 | Shortcut | Action |

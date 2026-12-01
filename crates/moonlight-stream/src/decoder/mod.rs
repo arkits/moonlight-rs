@@ -1,5 +1,7 @@
 //! Platform decoders and the hand-off of decoded frames to the renderer.
 
+#[cfg(any(feature = "ffmpeg", not(target_os = "macos")))]
+pub mod ffmpeg;
 #[cfg(target_os = "macos")]
 pub mod videotoolbox;
 
@@ -7,15 +9,27 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-/// An owned (retained) platform image buffer — a `CVPixelBufferRef` on macOS.
+/// An owned (retained) `CVPixelBufferRef` (macOS).
+#[cfg(target_os = "macos")]
 pub struct PixelBuffer(pub(crate) *mut std::ffi::c_void);
 
 // CoreVideo buffers are reference counted and safe to pass between threads.
+#[cfg(target_os = "macos")]
 unsafe impl Send for PixelBuffer {}
+#[cfg(target_os = "macos")]
 unsafe impl Sync for PixelBuffer {}
 
+/// Decoded picture, in whichever form the decoder produces most cheaply.
+pub enum FrameImage {
+    /// GPU-resident NV12 surface (VideoToolbox) — rendered zero-copy.
+    #[cfg(target_os = "macos")]
+    PixelBuffer(PixelBuffer),
+    /// CPU BGRA pixels, tightly packed (`width * 4` bytes per row).
+    Bgra(Vec<u8>),
+}
+
 pub struct DecodedFrame {
-    pub pixel_buffer: PixelBuffer,
+    pub image: FrameImage,
     pub frame_index: u32,
     pub width: u32,
     pub height: u32,

@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 moonlight-client.workspace = true
 moonlight-stream.workspace = true
+image.workspace = true
 sdl3-sys.workspace = true
 crossbeam-channel.workspace = true
 gpui.workspace = true
@@ -30,3 +31,12 @@ tracing-subscriber.workspace = true
 # release builds on a machine that has it.
 default = ["runtime_shaders"]
 runtime_shaders = ["gpuikit/runtime_shaders"]
+# Use FFmpeg for video on macOS too (always used on Windows/Linux).
+ffmpeg = ["moonlight-stream/ffmpeg"]
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+moonlight-stream = { workspace = true, features = ["ffmpeg"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# SDL is only used for gamepads: build it without X11/Wayland video support.
+sdl3-sys = { workspace = true, features = ["sdl-unix-console-build"] }

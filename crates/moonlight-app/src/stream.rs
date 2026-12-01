@@ -11,14 +11,16 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
+#[cfg(target_os = "macos")]
+use gpui::surface;
 use gpui::{
     Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    NavigationDirection, ObjectFit, ParentElement, Pixels, Point, ScrollDelta, ScrollWheelEvent,
-    SharedString, Styled, Window, div, rgb, surface,
+    NavigationDirection, ObjectFit, ParentElement, Pixels, Point, RenderImage, ScrollDelta,
+    ScrollWheelEvent, SharedString, Styled, StyledImage, Window, div, rgb,
 };
 use moonlight_stream::Session;
-use moonlight_stream::decoder::{DecodedFrame, FrameSink};
+use moonlight_stream::decoder::{DecodedFrame, FrameImage, FrameSink};
 use moonlight_stream::input::{MouseButton as HostButton, modifiers as host_mods};
 
 use crate::app::MoonlightApp;
@@ -32,6 +34,8 @@ pub struct ActiveStream {
     pub session: Option<Session>,
     pub sink: Arc<FrameSink>,
     pub current: Option<DecodedFrame>,
+    /// Texture for CPU-decoded (FFmpeg) frames.
+    cpu_image: Option<Arc<RenderImage>>,
     pub focus: FocusHandle,
     pub stream_size: (u32, u32),
     pub codec: &'static str,
@@ -85,6 +89,7 @@ impl ActiveStream {
             session: Some(session),
             sink,
             current: None,
+            cpu_image: None,
             focus,
             stream_size,
             codec,
@@ -192,7 +197,19 @@ impl MoonlightApp {
         let Some(stream) = self.stream.as_mut() else {
             return div().into_any_element();
         };
-        if let Some(frame) = stream.sink.take() {
+        if let Some(mut frame) = stream.sink.take() {
+            // CPU (BGRA) frames become a gpui image; the previous one must be
+            // evicted from the sprite atlas or GPU memory grows every frame.
+            #[allow(irrefutable_let_patterns)] // only one variant off macOS
+            if let FrameImage::Bgra(px) = &mut frame.image {
+                let buf = image::RgbaImage::from_raw(frame.width, frame.height, std::mem::take(px));
+                if let Some(buf) = buf {
+                    let new = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+                    if let Some(old) = stream.cpu_image.replace(new) {
+                        let _ = window.drop_image(old);
+                    }
+                }
+            }
             stream.current = Some(frame);
         }
         if stream.show_stats {
@@ -205,10 +222,22 @@ impl MoonlightApp {
         let title = stream.app_title.clone();
         let stats_text = stream.show_stats.then(|| stream.stats.text.clone());
         let focus = stream.focus.clone();
-        let frame = stream
-            .current
-            .as_ref()
-            .map(|f| f.pixel_buffer.to_cv_pixel_buffer());
+        let frame: Option<gpui::AnyElement> = match stream.current.as_ref().map(|f| &f.image) {
+            #[cfg(target_os = "macos")]
+            Some(FrameImage::PixelBuffer(pb)) => Some(
+                surface(pb.to_cv_pixel_buffer())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+            ),
+            Some(FrameImage::Bgra(_)) => stream.cpu_image.clone().map(|img| {
+                gpui::img(gpui::ImageSource::Render(img))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+            }),
+            None => None,
+        };
 
         let mut root = div()
             .id("stream")
@@ -235,7 +264,7 @@ impl MoonlightApp {
         }
 
         root.map(|el| match frame {
-            Some(pb) => el.child(surface(pb).size_full().object_fit(ObjectFit::Contain)),
+            Some(video) => el.child(video),
             None => el.child(
                 div().size_full().flex().items_center().justify_center().text_color(rgb(0x9a9a9a)).child(format!("Waiting for video from {title}…")),
             ),

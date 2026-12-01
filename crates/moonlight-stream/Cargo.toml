@@ -20,6 +20,16 @@ thiserror.workspace = true
 tracing.workspace = true
 rand.workspace = true
 
+ffmpeg-sys-next = { workspace = true, optional = true }
+
+[features]
+# FFmpeg decoder (hardware where available). Required on Windows/Linux; optional on macOS.
+ffmpeg = ["dep:ffmpeg-sys-next"]
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# FFmpeg is the only decoder on Windows/Linux.
+ffmpeg-sys-next.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation.workspace = true
 core-video.workspace = true

@@ -17,7 +17,7 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use moonlight_common::stream_config::VideoFormats;
 
-use super::{DecodedFrame, FrameSink, PixelBuffer};
+use super::{DecodedFrame, FrameImage, FrameSink, PixelBuffer};
 use crate::video::av1;
 use crate::video::depacketizer::{is_av1, is_hevc, nal_units};
 use crate::video::{AccessUnit, VideoDecoder};
@@ -188,7 +188,7 @@ extern "C" fn on_decoded(
         )
     };
     ctx.sink.push(DecodedFrame {
-        pixel_buffer: PixelBuffer(image),
+        image: FrameImage::PixelBuffer(PixelBuffer(image)),
         frame_index,
         width,
         height,

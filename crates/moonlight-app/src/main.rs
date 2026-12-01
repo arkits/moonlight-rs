@@ -46,7 +46,8 @@ fn main() {
                     WindowOptions {
                         titlebar: Some(TitlebarOptions {
                             title: Some("Moonlight".into()),
-                            appears_transparent: true,
+                            // macOS: draw our header under the traffic lights; elsewhere keep the native titlebar.
+                            appears_transparent: cfg!(target_os = "macos"),
                             traffic_light_position: Some(point(px(14.), px(14.))),
                         }),
                         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

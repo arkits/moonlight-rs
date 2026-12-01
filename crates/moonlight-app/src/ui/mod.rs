@@ -91,7 +91,7 @@ impl MoonlightApp {
         div()
             .h(px(52.))
             // Leave room for the macOS traffic lights in the transparent titlebar.
-            .pl(px(84.))
+            .pl(px(if cfg!(target_os = "macos") { 84. } else { 24. }))
             .pr_6()
             .flex()
             .items_center()

@@ -10,7 +10,11 @@ use sdl3_sys::everything::*;
 fn main() {
     unsafe {
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, c"1".as_ptr());
-        assert!(SDL_Init(SDL_INIT_GAMEPAD), "SDL_Init: {}", CStr::from_ptr(SDL_GetError()).to_string_lossy());
+        assert!(
+            SDL_Init(SDL_INIT_GAMEPAD),
+            "SDL_Init: {}",
+            CStr::from_ptr(SDL_GetError()).to_string_lossy()
+        );
         // Give Bluetooth/HID enumeration a moment.
         let t = Instant::now();
         let mut ev: SDL_Event = std::mem::zeroed();
@@ -29,7 +33,11 @@ fn main() {
             }
             let name = CStr::from_ptr(SDL_GetGamepadName(pad)).to_string_lossy();
             let ok = SDL_RumbleGamepad(pad, 0xC000, 0xC000, 500);
-            println!("  {name} — type {}, rumble {}", SDL_GetGamepadType(pad).0, if ok { "ok" } else { "unsupported" });
+            println!(
+                "  {name} — type {}, rumble {}",
+                SDL_GetGamepadType(pad).0,
+                if ok { "ok" } else { "unsupported" }
+            );
             pads.push(pad);
         }
         SDL_free(ids as *mut _);

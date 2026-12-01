@@ -37,18 +37,29 @@ impl GamepadPoller {
         let (tx, rx) = crossbeam_channel::unbounded();
         let thread = {
             let stop = stop.clone();
-            std::thread::Builder::new().name("ml-gamepad".into()).spawn(move || run(input, rx, &stop)).ok()
+            std::thread::Builder::new()
+                .name("ml-gamepad".into())
+                .spawn(move || run(input, rx, &stop))
+                .ok()
         };
         Self { stop, tx, thread }
     }
 
     /// Host rumble request (`controller` = GameStream slot).
     pub fn rumble(&self, controller: u16, low: u16, high: u16) {
-        let _ = self.tx.send(Command::Rumble { slot: controller, low, high });
+        let _ = self.tx.send(Command::Rumble {
+            slot: controller,
+            low,
+            high,
+        });
     }
 
     pub fn rumble_triggers(&self, controller: u16, left: u16, right: u16) {
-        let _ = self.tx.send(Command::RumbleTriggers { slot: controller, left, right });
+        let _ = self.tx.send(Command::RumbleTriggers {
+            slot: controller,
+            left,
+            right,
+        });
     }
 }
 
@@ -92,7 +103,11 @@ struct Pad {
 }
 
 fn sdl_error() -> String {
-    unsafe { CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned() }
+    unsafe {
+        CStr::from_ptr(SDL_GetError())
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 fn controller_type(pad: *mut SDL_Gamepad) -> ControllerType {
@@ -146,7 +161,11 @@ fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool) {
         }
     }
     let mut pads: [Option<Pad>; MAX_PADS] = Default::default();
-    let mask = |pads: &[Option<Pad>; MAX_PADS]| pads.iter().enumerate().fold(0u16, |m, (i, p)| if p.is_some() { m | (1 << i) } else { m });
+    let mask = |pads: &[Option<Pad>; MAX_PADS]| {
+        pads.iter()
+            .enumerate()
+            .fold(0u16, |m, (i, p)| if p.is_some() { m | (1 << i) } else { m })
+    };
 
     while !stop.load(Ordering::Relaxed) {
         unsafe {
@@ -158,22 +177,45 @@ fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool) {
                     if pads.iter().flatten().any(|p| p.id == id) {
                         continue;
                     }
-                    let Some(slot) = pads.iter().position(Option::is_none) else { continue };
+                    let Some(slot) = pads.iter().position(Option::is_none) else {
+                        continue;
+                    };
                     let handle = SDL_OpenGamepad(id);
                     if handle.is_null() {
                         tracing::warn!("could not open gamepad: {}", sdl_error());
                         continue;
                     }
-                    let name = CStr::from_ptr(SDL_GetGamepadName(handle)).to_string_lossy().into_owned();
+                    let name = CStr::from_ptr(SDL_GetGamepadName(handle))
+                        .to_string_lossy()
+                        .into_owned();
                     let kind = controller_type(handle);
-                    pads[slot] = Some(Pad { handle, id, state: GamepadState::default() });
+                    pads[slot] = Some(Pad {
+                        handle,
+                        id,
+                        state: GamepadState::default(),
+                    });
                     tracing::info!(slot, name, ?kind, "gamepad connected");
                     // Capabilities: analog triggers + rumble (+ trigger rumble on Xbox One/Series).
-                    let caps = 0x01 | 0x02 | if kind == ControllerType::Xbox { 0x04 } else { 0 };
-                    input.controller_arrival(slot as u8, mask(&pads), kind, 0x000F_F7FF | buttons::MISC | buttons::TOUCHPAD, caps);
+                    let caps = 0x01
+                        | 0x02
+                        | if kind == ControllerType::Xbox {
+                            0x04
+                        } else {
+                            0
+                        };
+                    input.controller_arrival(
+                        slot as u8,
+                        mask(&pads),
+                        kind,
+                        0x000F_F7FF | buttons::MISC | buttons::TOUCHPAD,
+                        caps,
+                    );
                 } else if kind == SDL_EVENT_GAMEPAD_REMOVED {
                     let id = ev.gdevice.which;
-                    if let Some(slot) = pads.iter().position(|p| p.as_ref().is_some_and(|p| p.id == id)) {
+                    if let Some(slot) = pads
+                        .iter()
+                        .position(|p| p.as_ref().is_some_and(|p| p.id == id))
+                    {
                         let pad = pads[slot].take().unwrap();
                         SDL_CloseGamepad(pad.handle);
                         tracing::info!(slot, "gamepad disconnected");
@@ -186,12 +228,26 @@ fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool) {
                 match cmd {
                     Command::Rumble { slot, low, high } => {
                         if let Some(Some(p)) = pads.get(slot as usize) {
-                            SDL_RumbleGamepad(p.handle, low, high, if low == 0 && high == 0 { 0 } else { RUMBLE_MS });
+                            SDL_RumbleGamepad(
+                                p.handle,
+                                low,
+                                high,
+                                if low == 0 && high == 0 { 0 } else { RUMBLE_MS },
+                            );
                         }
                     }
                     Command::RumbleTriggers { slot, left, right } => {
                         if let Some(Some(p)) = pads.get(slot as usize) {
-                            SDL_RumbleGamepadTriggers(p.handle, left, right, if left == 0 && right == 0 { 0 } else { RUMBLE_MS });
+                            SDL_RumbleGamepadTriggers(
+                                p.handle,
+                                left,
+                                right,
+                                if left == 0 && right == 0 {
+                                    0
+                                } else {
+                                    RUMBLE_MS
+                                },
+                            );
                         }
                     }
                 }

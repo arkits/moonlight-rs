@@ -63,7 +63,9 @@ machines are sans-IO and tested end-to-end against each other, including the wro
 4. ✅ Audio (Opus multistream + cpal), input (keyboard, absolute/relative mouse, scroll, gamepads via gilrs)
 5. ✅ AV1 (VideoToolbox, `av1C` built from the sequence header), audio FEC (RS 4+2), Wake-on-LAN,
    box-art disk cache, ENet RTT in the stats overlay
-6. Next: HDR/10-bit (P010 render path — gpui's surface shader is NV12-only), reference-frame
-   invalidation, rumble output (gilrs has no macOS force feedback), Windows/Linux decoders
-7. `moonlight-host`: Sunshine-compatible server (capture, encode, the server side of pairing,
+6. ✅ Reference frame invalidation (recover from loss without an IDR), SDL3 gamepads with
+   rumble, FFmpeg decoder for Windows/Linux (D3D11VA/VAAPI with software fallback)
+7. Next: HDR/10-bit (P010 render path), zero-copy rendering on Windows/Linux (needs gpui
+   external-texture support), relative mouse on Windows/Linux, Windows CI build
+8. `moonlight-host`: Sunshine-compatible server (capture, encode, the server side of pairing,
    RTSP and FEC — `fec::encode` and `ServerPairing` already exist)

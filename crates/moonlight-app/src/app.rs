@@ -20,7 +20,6 @@ use crate::model::{HostEntry, HostStatus};
 use crate::stream::ActiveStream;
 use crate::{platform, rt};
 use moonlight_stream::decoder::FrameSink;
-use moonlight_stream::decoder::videotoolbox::VideoToolboxDecoder;
 use moonlight_stream::{Session, SessionEvent, SessionParams, TerminationReason};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -623,8 +622,7 @@ impl MoonlightApp {
     pub(crate) fn stream_config(&self) -> StreamConfig {
         let s = &self.settings;
         // Only offer codecs the local decoder can actually handle.
-        let mut video_formats =
-            s.video_formats & moonlight_stream::decoder::videotoolbox::supported_formats();
+        let mut video_formats = s.video_formats & decoder_formats();
         if video_formats.is_empty() {
             video_formats = moonlight_client::common::stream_config::VideoFormats::H264;
         }
@@ -726,8 +724,7 @@ impl MoonlightApp {
                     config,
                     mute_audio,
                 };
-                Session::start(params, Box::new(VideoToolboxDecoder::new(decoder_sink)))
-                    .map_err(|e| e.to_string())
+                Session::start(params, make_decoder(decoder_sink)).map_err(|e| e.to_string())
             })
             .await;
 
@@ -811,12 +808,20 @@ impl MoonlightApp {
                             low_freq,
                             high_freq,
                         } => {
-                            if let Some(pads) = this.stream.as_ref().and_then(|s| s.gamepads.as_ref()) {
+                            if let Some(pads) =
+                                this.stream.as_ref().and_then(|s| s.gamepads.as_ref())
+                            {
                                 pads.rumble(controller, low_freq, high_freq);
                             }
                         }
-                        SessionEvent::RumbleTriggers { controller, left, right } => {
-                            if let Some(pads) = this.stream.as_ref().and_then(|s| s.gamepads.as_ref()) {
+                        SessionEvent::RumbleTriggers {
+                            controller,
+                            left,
+                            right,
+                        } => {
+                            if let Some(pads) =
+                                this.stream.as_ref().and_then(|s| s.gamepads.as_ref())
+                            {
                                 pads.rumble_triggers(controller, left, right);
                             }
                         }
@@ -987,4 +992,46 @@ fn resolve_host(host: &str) -> Result<std::net::IpAddr, String> {
         .map(|a| a.ip())
         .min_by_key(|ip| !ip.is_ipv4())
         .ok_or_else(|| format!("cannot resolve {host}"))
+}
+
+/// Use FFmpeg instead of VideoToolbox on macOS (`--features ffmpeg` + `MOONLIGHT_DECODER=ffmpeg`).
+#[cfg(all(target_os = "macos", feature = "ffmpeg"))]
+fn use_ffmpeg() -> bool {
+    std::env::var("MOONLIGHT_DECODER").as_deref() == Ok("ffmpeg")
+}
+
+/// The platform video decoder: VideoToolbox on macOS (zero-copy), FFmpeg elsewhere.
+fn make_decoder(sink: Arc<FrameSink>) -> Box<dyn moonlight_stream::VideoDecoder> {
+    #[cfg(target_os = "macos")]
+    {
+        #[cfg(feature = "ffmpeg")]
+        if use_ffmpeg() {
+            return Box::new(moonlight_stream::decoder::ffmpeg::FfmpegDecoder::new(
+                sink, true,
+            ));
+        }
+        Box::new(moonlight_stream::decoder::videotoolbox::VideoToolboxDecoder::new(sink))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Box::new(moonlight_stream::decoder::ffmpeg::FfmpegDecoder::new(
+            sink, true,
+        ))
+    }
+}
+
+/// Codecs the platform decoder can handle.
+fn decoder_formats() -> moonlight_client::common::stream_config::VideoFormats {
+    #[cfg(target_os = "macos")]
+    {
+        #[cfg(feature = "ffmpeg")]
+        if use_ffmpeg() {
+            return moonlight_stream::decoder::ffmpeg::FfmpegDecoder::supported_formats();
+        }
+        moonlight_stream::decoder::videotoolbox::supported_formats()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        moonlight_stream::decoder::ffmpeg::FfmpegDecoder::supported_formats()
+    }
 }

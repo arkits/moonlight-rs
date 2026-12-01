@@ -13,7 +13,6 @@ use moonlight_client::common::stream_config::{StreamConfig, VideoFormats};
 use moonlight_client::store::Store;
 use moonlight_client::{LaunchVerb, NvHttp};
 use moonlight_stream::decoder::FrameSink;
-use moonlight_stream::decoder::videotoolbox::VideoToolboxDecoder;
 use moonlight_stream::{Session, SessionParams};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -72,7 +71,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("launched {} → {session_url}", app.title);
 
     let sink = Arc::new(FrameSink::default());
-    let decoder = Box::new(VideoToolboxDecoder::new(sink.clone()));
+    // DECODER=ffmpeg (needs --features ffmpeg) exercises the Windows/Linux decode path.
+    let want_ffmpeg =
+        std::env::var("DECODER").as_deref() == Ok("ffmpeg") || cfg!(not(target_os = "macos"));
+    let decoder: Box<dyn moonlight_stream::VideoDecoder> = {
+        #[cfg(any(feature = "ffmpeg", not(target_os = "macos")))]
+        if want_ffmpeg {
+            Box::new(moonlight_stream::decoder::ffmpeg::FfmpegDecoder::new(
+                sink.clone(),
+                true,
+            ))
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                Box::new(
+                    moonlight_stream::decoder::videotoolbox::VideoToolboxDecoder::new(sink.clone()),
+                )
+            }
+            #[cfg(not(target_os = "macos"))]
+            unreachable!()
+        }
+        #[cfg(not(any(feature = "ffmpeg", not(target_os = "macos"))))]
+        {
+            let _ = want_ffmpeg;
+            Box::new(
+                moonlight_stream::decoder::videotoolbox::VideoToolboxDecoder::new(sink.clone()),
+            )
+        }
+    };
     let host_ip = addr.host.parse()?;
     let session = Session::start(
         SessionParams {
@@ -120,7 +146,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let at = 3000 + dumped as u128 * 2000 + 1500;
                 if dumped < 2 && t >= at {
                     let path = format!("{dir}/frame{dumped}.pgm");
-                    std::fs::write(&path, f.pixel_buffer.luma_pgm())?;
+                    match &f.image {
+                        #[cfg(target_os = "macos")]
+                        moonlight_stream::decoder::FrameImage::PixelBuffer(pb) => {
+                            std::fs::write(&path, pb.luma_pgm())?
+                        }
+                        moonlight_stream::decoder::FrameImage::Bgra(px) => {
+                            // Binary PPM (RGB) from BGRA.
+                            let mut out =
+                                format!("P6\n{} {}\n255\n", f.width, f.height).into_bytes();
+                            for p in px.chunks_exact(4) {
+                                out.extend_from_slice(&[p[2], p[1], p[0]]);
+                            }
+                            std::fs::write(path.replace(".pgm", ".ppm"), out)?;
+                        }
+                    }
                     println!("wrote {path}");
                     dumped += 1;
                 }
