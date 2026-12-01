@@ -240,3 +240,119 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// Pausing AWDL (AirDrop / Continuity peer-to-peer Wi-Fi) while streaming.
+///
+/// AWDL takes the Wi-Fi radio off the access point's channel roughly twice a
+/// second for ~100 ms, which shows up as periodic stalls followed by bursts
+/// of frames. There is no public API to pause it, so this asks for an admin
+/// password once (standard macOS prompt) and starts a tiny root loop that keeps
+/// `awdl0` down — macOS re-enables it on its own — until the stream ends or the
+/// app exits, then brings it back up.
+#[cfg(target_os = "macos")]
+pub struct AwdlGuard {
+    stop_file: std::path::PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl AwdlGuard {
+    /// Blocks on the password prompt: call from a background thread.
+    pub fn start() -> Result<Self, String> {
+        let stop_file = std::env::temp_dir().join(format!("moonlight-awdl-{}.stop", std::process::id()));
+        let _ = std::fs::remove_file(&stop_file);
+        let stop = stop_file.display().to_string();
+        if stop.contains(['\'', '"', '\\']) {
+            return Err("unexpected characters in the temp path".into());
+        }
+        let apple = awdl_applescript(std::process::id(), &stop, "/sbin/ifconfig");
+        let out = std::process::Command::new("/usr/bin/osascript").args(["-e", &apple]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        tracing::info!("AWDL paused for the stream");
+        Ok(Self { stop_file })
+    }
+}
+
+/// The AppleScript that starts the root loop (`ifconfig` is injectable for tests).
+#[cfg(target_os = "macos")]
+fn awdl_shell(pid: u32, stop: &str, ifconfig: &str) -> String {
+    // Hold awdl0 down while we run and no stop file exists, then restore it.
+    format!(
+        "nohup /bin/sh -c 'while kill -0 {pid} 2>/dev/null && [ ! -e \"{stop}\" ]; do {ifconfig} awdl0 down; sleep 1; done; {ifconfig} awdl0 up; rm -f \"{stop}\"' >/dev/null 2>&1 &"
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn awdl_applescript(pid: u32, stop: &str, ifconfig: &str) -> String {
+    let script = awdl_shell(pid, stop, ifconfig);
+    format!(
+        "do shell script \"{}\" with prompt \"Moonlight wants to pause AirDrop (AWDL) while streaming to avoid Wi-Fi stalls.\" with administrator privileges",
+        script.replace('\\', "\\\\").replace('"', "\\\"")
+    )
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod awdl_tests {
+    use super::*;
+
+    #[test]
+    fn loop_runs_and_stops() {
+        let dir = std::env::temp_dir().join(format!("ml-awdl-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("calls");
+        let fake = dir.join("ifconfig");
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"$@\" >> {}\n", log.display())).unwrap();
+        std::process::Command::new("chmod").args(["+x", fake.to_str().unwrap()]).status().unwrap();
+        let stop = dir.join("stop").display().to_string();
+        // Same AppleScript quoting, minus the privileges: osascript must parse it and run the loop.
+        let apple = awdl_applescript(std::process::id(), &stop, fake.to_str().unwrap()).replace(" with administrator privileges", "").replace(
+            " with prompt \"Moonlight wants to pause AirDrop (AWDL) while streaming to avoid Wi-Fi stalls.\"",
+            "",
+        );
+        let out = std::process::Command::new("/usr/bin/osascript").args(["-e", &apple]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        std::fs::write(&stop, b"").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("awdl0 down"), "{calls}");
+        assert!(calls.trim_end().ends_with("awdl0 up"), "{calls}");
+        assert!(!std::path::Path::new(&stop).exists(), "loop removes the stop file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for AwdlGuard {
+    fn drop(&mut self) {
+        // The root loop notices within a second, restores awdl0 and deletes the file.
+        let _ = std::fs::write(&self.stop_file, b"");
+        tracing::info!("AWDL restored");
+    }
+}
+
+/// V-Sync for the window's Metal layer. Off = frames reach the display without
+/// waiting for vertical sync (lower latency in full screen, may tear).
+#[cfg(target_os = "macos")]
+pub fn set_vsync(window: &gpui::Window, on: bool) {
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, sel};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return };
+    unsafe {
+        let view = appkit.ns_view.as_ptr() as *mut AnyObject;
+        let layer: *mut AnyObject = msg_send![view, layer];
+        if layer.is_null() {
+            return;
+        }
+        let responds: bool = msg_send![layer, respondsToSelector: sel!(setDisplaySyncEnabled:)];
+        if responds {
+            let _: () = msg_send![layer, setDisplaySyncEnabled: on];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_vsync(_window: &gpui::Window, _on: bool) {}

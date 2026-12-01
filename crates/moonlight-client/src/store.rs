@@ -50,6 +50,8 @@ pub struct Settings {
     pub frame_pacing: bool,
     /// Write per-second stream statistics to a CSV file.
     pub log_stats: bool,
+    /// macOS: pause AWDL (AirDrop/Continuity Wi-Fi) while streaming. Needs an admin prompt.
+    pub pause_awdl: bool,
 }
 
 impl Default for Settings {
@@ -71,6 +73,7 @@ impl Default for Settings {
             mute_audio: false,
             frame_pacing: true,
             log_stats: false,
+            pause_awdl: false,
         }
     }
 }

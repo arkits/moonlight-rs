@@ -34,6 +34,10 @@ runtime_shaders = ["gpuikit/runtime_shaders"]
 # Use FFmpeg for video on macOS too (always used on Windows/Linux).
 ffmpeg = ["moonlight-stream/ffmpeg"]
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+raw-window-handle = "0.6"
+
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 moonlight-stream = { workspace = true, features = ["ffmpeg"] }
 

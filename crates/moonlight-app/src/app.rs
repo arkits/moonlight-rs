@@ -777,6 +777,31 @@ impl MoonlightApp {
             self.settings.show_stats,
             self.settings.log_stats || std::env::var_os("MOONLIGHT_STATS_LOG").is_some(),
         );
+        platform::set_vsync(window, self.settings.vsync);
+        if !self.settings.vsync {
+            stream.sink.set_pacing(false);
+        }
+        #[cfg(target_os = "macos")]
+        if self.settings.pause_awdl {
+            // The admin prompt blocks; run it off the UI thread and attach the guard after.
+            let (tx, rx) = futures::channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(platform::AwdlGuard::start());
+            });
+            cx.spawn(async move |this, cx| {
+                let result = rx.await;
+                this.update(cx, |this, cx| match result {
+                    Ok(Ok(guard)) => match this.stream.as_mut() {
+                        Some(s) => s.awdl = Some(guard),
+                        None => drop(guard),
+                    },
+                    Ok(Err(e)) => this.error(format!("Couldn't pause AirDrop: {e}"), cx),
+                    Err(_) => {}
+                })
+                .ok();
+            })
+            .detach();
+        }
         if self.settings.fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
             stream.entered_fullscreen = true;
@@ -857,6 +882,7 @@ impl MoonlightApp {
         };
         platform::set_mouse_captured(false);
         platform::set_cursor_hidden(false);
+        platform::set_vsync(window, true);
         if stream.entered_fullscreen && window.is_fullscreen() {
             window.toggle_fullscreen();
         }

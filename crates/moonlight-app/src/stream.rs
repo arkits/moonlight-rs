@@ -52,6 +52,9 @@ pub struct ActiveStream {
     pub stats: crate::stats::Stats,
     /// The toolbar stays visible until this instant (mouse near the top edge).
     toolbar_until: Instant,
+    /// Keeps AWDL paused while the stream runs (macOS, opt-in).
+    #[cfg(target_os = "macos")]
+    pub awdl: Option<platform::AwdlGuard>,
 }
 
 
@@ -100,6 +103,8 @@ impl ActiveStream {
             stats: crate::stats::Stats::new(log_stats, 60),
             // Shown for the first few seconds so people learn it's there.
             toolbar_until: Instant::now() + Duration::from_secs(4),
+            #[cfg(target_os = "macos")]
+            awdl: None,
         }
     }
 
