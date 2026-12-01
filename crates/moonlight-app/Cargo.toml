@@ -38,5 +38,6 @@ ffmpeg = ["moonlight-stream/ffmpeg"]
 moonlight-stream = { workspace = true, features = ["ffmpeg"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+x11-dl = "2.21"
 # SDL is only used for gamepads: build it without X11/Wayland video support.
 sdl3-sys = { workspace = true, features = ["sdl-unix-console-build"] }

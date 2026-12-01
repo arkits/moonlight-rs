@@ -776,7 +776,9 @@ impl MoonlightApp {
             window.toggle_fullscreen();
             stream.entered_fullscreen = true;
         }
-        if stream.relative_mouse {
+        // macOS detaches the pointer in place; Windows/X11 anchor at the cursor, so
+        // there capture starts on the first click inside the stream instead.
+        if stream.relative_mouse && cfg!(target_os = "macos") {
             platform::set_mouse_captured(true);
             platform::set_cursor_hidden(true);
         }
