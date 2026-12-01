@@ -77,6 +77,7 @@ struct Second {
     frame_max_ms: f32,
     packet_gap_max_ms: f32,
     frame_gap_max_ms: f32,
+    host_gap_max_ms: f32,
     decode_max_ms: f32,
 }
 
@@ -95,7 +96,7 @@ impl CsvLog {
         let mut file = std::io::BufWriter::new(std::fs::File::create(&path)?);
         writeln!(
             file,
-            "t_s,width,height,codec,fps_in,fps_decoded,fps_shown,not_shown,paints,mbps,host_encode_ms,net_decode_ms,rtt_ms,rtt_var_ms,frame_p50_ms,frame_p99_ms,frame_max_ms,packet_gap_max_ms,frame_gap_max_ms,decode_max_ms,dropped_total,lost_total,fec_recovered_pkts_total,idr_requests_total,rfi_requests_total,audio_recovered_total,audio_concealed_total"
+            "t_s,width,height,codec,fps_in,fps_decoded,fps_shown,not_shown,paints,mbps,host_encode_ms,net_decode_ms,rtt_ms,rtt_var_ms,frame_p50_ms,frame_p99_ms,frame_max_ms,packet_gap_max_ms,frame_gap_max_ms,host_gap_max_ms,decode_max_ms,dropped_total,lost_total,fec_recovered_pkts_total,idr_requests_total,rfi_requests_total,audio_recovered_total,audio_concealed_total"
         )?;
         tracing::info!(path = %path.display(), "logging stream statistics");
         Ok(Self { path, file, started: Instant::now() })
@@ -209,6 +210,7 @@ impl Stats {
             frame_max_ms: iv.last().copied().unwrap_or(0.0),
             packet_gap_max_ms: session.stats.packet_gap_max_us.swap(0, Relaxed) as f32 / 1000.0,
             frame_gap_max_ms: session.stats.frame_gap_max_us.swap(0, Relaxed) as f32 / 1000.0,
+            host_gap_max_ms: session.stats.host_gap_max_us.swap(0, Relaxed) as f32 / 1000.0,
             decode_max_ms: session.stats.decode_max_us.swap(0, Relaxed) as f32 / 1000.0,
         };
         self.paints = 0;
@@ -220,7 +222,7 @@ impl Stats {
             "{}x{} {codec} · {:.0} fps in / {:.0} decoded / {:.0} shown{}\n\
              {:.1} Mbps · dropped {} · lost {} · host encode {:.1} ms · net+decode {:.1} ms\n\
              frame time p50 {:.1} / p99 {:.1} / max {:.1} ms · {:.0} paints/s\n\
-             worst gap: network {:.0} ms · frames {:.0} ms · decode {:.1} ms\n\
+             worst gap: host {:.0} ms · network {:.0} ms · frames {:.0} ms · decode {:.1} ms\n\
              RTT {} ms (±{} ms) · audio FEC-recovered {} / concealed {}{}",
             size.0,
             size.1,
@@ -237,6 +239,7 @@ impl Stats {
             sec.frame_p99_ms,
             sec.frame_max_ms,
             sec.paints,
+            sec.host_gap_max_ms,
             sec.packet_gap_max_ms,
             sec.frame_gap_max_ms,
             sec.decode_max_ms,
@@ -253,7 +256,7 @@ impl Stats {
         if let Some(log) = &mut self.log {
             let _ = writeln!(
                 log.file,
-                "{:.1},{},{},{codec},{:.1},{:.1},{:.1},{},{:.0},{:.2},{:.2},{:.2},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{}",
+                "{:.1},{},{},{codec},{:.1},{:.1},{:.1},{},{:.0},{:.2},{:.2},{:.2},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{}",
                 log.started.elapsed().as_secs_f64(),
                 size.0,
                 size.1,
@@ -272,6 +275,7 @@ impl Stats {
                 sec.frame_max_ms,
                 sec.packet_gap_max_ms,
                 sec.frame_gap_max_ms,
+                sec.host_gap_max_ms,
                 sec.decode_max_ms,
                 c.dropped,
                 c.lost,

@@ -70,6 +70,10 @@ pub struct VideoStats {
     pub frame_gap_max_us: AtomicU64,
     /// Longest single `decode()` call (µs) since last read.
     pub decode_max_us: AtomicU64,
+    /// Longest gap between consecutive frames' *capture* times on the host (µs,
+    /// from RTP timestamps) since last read. Large here = the host sent no frames
+    /// (static screen, loading); large only in `frame_gap_max_us` = the network held them.
+    pub host_gap_max_us: AtomicU64,
 }
 
 pub struct VideoStream {
@@ -179,6 +183,7 @@ fn recv_loop(
     let mut last_idr_request = std::time::Instant::now() - Duration::from_secs(1);
     let mut last_packet: Option<std::time::Instant> = None;
     let mut last_frame: Option<std::time::Instant> = None;
+    let mut last_rtp: Option<u32> = None;
 
     while !stop.load(Ordering::Relaxed) {
         let mut buf = queue.take_buffer();
@@ -285,6 +290,13 @@ fn recv_loop(
                 got_frame = true;
                 saw_video.store(true, Ordering::Relaxed);
                 stats.frames_received.fetch_add(1, Ordering::Relaxed);
+                if let Some(prev) = last_rtp.replace(au.rtp_timestamp) {
+                    // 90 kHz clock.
+                    let us = au.rtp_timestamp.wrapping_sub(prev) as u64 * 100 / 9;
+                    if us < 10_000_000 {
+                        stats.host_gap_max_us.fetch_max(us, Ordering::Relaxed);
+                    }
+                }
                 if let Some(l) = au.host_latency_100us {
                     stats
                         .host_latency_100us_total
