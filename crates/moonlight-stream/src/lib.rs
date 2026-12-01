@@ -11,6 +11,7 @@
 //! [`VideoDecoder`]; [`decoder::videotoolbox`] is the macOS hardware path.
 
 pub mod audio;
+pub mod audio_fec;
 pub mod control;
 pub mod crypto;
 pub mod decoder;

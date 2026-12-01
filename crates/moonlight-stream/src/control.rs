@@ -341,8 +341,13 @@ fn run(
             last_ping = Instant::now();
             sent = true;
             let peer = host.peer(peer_id);
-            stats.rtt_ms.store(peer.round_trip_time().as_millis() as u32, Ordering::Relaxed);
-            stats.rtt_var_ms.store(peer.round_trip_time_variance().as_millis() as u32, Ordering::Relaxed);
+            stats
+                .rtt_ms
+                .store(peer.round_trip_time().as_millis() as u32, Ordering::Relaxed);
+            stats.rtt_var_ms.store(
+                peer.round_trip_time_variance().as_millis() as u32,
+                Ordering::Relaxed,
+            );
         }
         if sent {
             host.flush();

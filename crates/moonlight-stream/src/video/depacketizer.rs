@@ -197,12 +197,18 @@ pub fn is_hevc(format: VideoFormats) -> bool {
 }
 
 pub fn is_av1(format: VideoFormats) -> bool {
-    format.intersects(VideoFormats::AV1_MAIN8 | VideoFormats::AV1_MAIN10 | VideoFormats::AV1_HIGH8_444 | VideoFormats::AV1_HIGH10_444)
+    format.intersects(
+        VideoFormats::AV1_MAIN8
+            | VideoFormats::AV1_MAIN10
+            | VideoFormats::AV1_HIGH8_444
+            | VideoFormats::AV1_HIGH10_444,
+    )
 }
 
 fn contains_parameter_sets(data: &[u8], format: VideoFormats) -> bool {
     if is_av1(format) {
-        return crate::video::av1::obus(data).any(|o| o.obu_type == crate::video::av1::OBU_SEQUENCE_HEADER);
+        return crate::video::av1::obus(data)
+            .any(|o| o.obu_type == crate::video::av1::OBU_SEQUENCE_HEADER);
     }
     let hevc = is_hevc(format);
     nal_units(data).take(4).any(|nal| {
@@ -241,9 +247,14 @@ mod tests {
             frame_index: 1,
             rtp_timestamp: 0,
             first_packet_time: Instant::now(),
-            packets: vec![packet(0, FLAG_SOF | FLAG_CONTAINS_PIC_DATA, &first), packet(1, FLAG_EOF | FLAG_CONTAINS_PIC_DATA, &last)],
+            packets: vec![
+                packet(0, FLAG_SOF | FLAG_CONTAINS_PIC_DATA, &first),
+                packet(1, FLAG_EOF | FLAG_CONTAINS_PIC_DATA, &last),
+            ],
         };
-        let DepacketizeResult::Frame(au) = d.process(&frame, false) else { panic!("frame dropped") };
+        let DepacketizeResult::Frame(au) = d.process(&frame, false) else {
+            panic!("frame dropped")
+        };
         assert_eq!(au.data.len(), 16 + 3);
         assert!(au.is_idr);
     }

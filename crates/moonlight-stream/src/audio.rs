@@ -9,17 +9,16 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
+use crate::audio_fec::AudioFecQueue;
 use crate::crypto::StreamCipher;
 use crate::handshake::{Negotiated, SS_ENC_AUDIO};
 use crate::rtsp::OpusConfig;
 use crate::{Error, Result, udp};
 
-const RTP_HEADER_LEN: usize = 12;
-const PT_AUDIO: u8 = 97;
 /// Target / maximum buffered audio before we start dropping (ms).
 const TARGET_LATENCY_MS: usize = 30;
 const MAX_LATENCY_MS: usize = 80;
@@ -114,6 +113,7 @@ pub fn start(
     iv: [u8; 16],
     stop: Arc<AtomicBool>,
     muted: bool,
+    stats: Arc<crate::video::VideoStats>,
 ) -> Result<AudioStream> {
     let cfg = neg.opus.clone();
     let encrypted = neg.encryption & SS_ENC_AUDIO != 0;
@@ -164,7 +164,8 @@ pub fn start(
             .spawn(move || {
                 let mut pkt = [0u8; 1500];
                 let mut pcm = vec![0f32; frame_size * channels * 2];
-                let mut last_seq: Option<u16> = None;
+                let mut queue = AudioFecQueue::new();
+                let mut raw_count = 0u64;
                 while !stop.load(Ordering::Relaxed) {
                     let n = match socket.recv(&mut pkt) {
                         Ok(n) => n,
@@ -181,42 +182,46 @@ pub fn start(
                             break;
                         }
                     };
-                    if n <= RTP_HEADER_LEN || pkt[1] & 0x7F != PT_AUDIO {
-                        continue; // FEC (PT 127) and runts
+                    if raw_count < 5 {
+                        tracing::trace!(
+                            n,
+                            pt = pkt[1] & 0x7F,
+                            seq = u16::from_be_bytes([pkt[2], pkt[3]]),
+                            "audio packet"
+                        );
                     }
-                    let seq = u16::from_be_bytes([pkt[2], pkt[3]]);
-                    if let Some(last) = last_seq {
-                        let gap = seq.wrapping_sub(last);
-                        if gap == 0 || gap > 0x8000 {
-                            continue; // duplicate / reordered-late
-                        }
-                        // Conceal up to 4 lost packets (20 ms); more means a stall — just resync.
-                        if gap > 1 && gap <= 5 {
-                            for _ in 1..gap {
-                                let got = decoder.decode(None, &mut pcm, frame_size);
-                                push(&buffer, &pcm[..got * channels]);
+                    raw_count += 1;
+                    for (seq, payload) in queue.push(&pkt[..n], Instant::now()) {
+                        let got = match payload {
+                            None => decoder.decode(None, &mut pcm, frame_size),
+                            Some(mut payload) => {
+                                let opus: &[u8] = match &cipher {
+                                    None => &payload,
+                                    Some(c) => {
+                                        let mut iv = [0u8; 16];
+                                        iv[..4].copy_from_slice(
+                                            &ri_key_id.wrapping_add(seq as u32).to_be_bytes(),
+                                        );
+                                        match c.cbc_decrypt(&iv, &mut payload) {
+                                            Some(d) => d,
+                                            None => continue,
+                                        }
+                                    }
+                                };
+                                decoder.decode(Some(opus), &mut pcm, frame_size)
                             }
+                        };
+                        if got > 0 {
+                            push(&buffer, &pcm[..got * channels]);
                         }
+                        stats.audio_packets.fetch_add(1, Ordering::Relaxed);
                     }
-                    last_seq = Some(seq);
-
-                    let payload = &mut pkt[RTP_HEADER_LEN..n];
-                    let opus: &[u8] = match &cipher {
-                        None => payload,
-                        Some(c) => {
-                            let mut iv = [0u8; 16];
-                            iv[..4]
-                                .copy_from_slice(&ri_key_id.wrapping_add(seq as u32).to_be_bytes());
-                            match c.cbc_decrypt(&iv, payload) {
-                                Some(d) => d,
-                                None => continue,
-                            }
-                        }
-                    };
-                    let got = decoder.decode(Some(opus), &mut pcm, frame_size);
-                    if got > 0 {
-                        push(&buffer, &pcm[..got * channels]);
-                    }
+                    stats
+                        .audio_recovered
+                        .store(queue.stats.recovered, Ordering::Relaxed);
+                    stats
+                        .audio_concealed
+                        .store(queue.stats.lost, Ordering::Relaxed);
                 }
             })?
     };

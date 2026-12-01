@@ -146,7 +146,14 @@ impl Session {
         let saw_video = Arc::new(AtomicBool::new(false));
         let result = (|| {
             let stats = Arc::new(VideoStats::default());
-            let (control, control_thread) = control::start(p.host, &neg, key, events_tx.clone(), saw_video.clone(), stats.clone())?;
+            let (control, control_thread) = control::start(
+                p.host,
+                &neg,
+                key,
+                events_tx.clone(),
+                saw_video.clone(),
+                stats.clone(),
+            )?;
             threads.push(control_thread);
             let video = video::start(
                 p.host,
@@ -171,6 +178,7 @@ impl Session {
                     p.config.remote_input_aes_iv,
                     stop.clone(),
                     p.mute_audio,
+                    stats.clone(),
                 ) {
                     Ok(a) => threads.extend(a.threads),
                     Err(e) => tracing::warn!("audio disabled: {e}"),

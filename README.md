@@ -5,8 +5,8 @@ A high-performance [Moonlight](https://moonlight-stream.org) game-streaming clie
 [Sunshine](https://github.com/LizardByte/Sunshine) (and legacy GeForce Experience) hosts.
 
 > **Status:** end-to-end streaming works on macOS against Sunshine: discovery, pairing, app list +
-> box art, launch/resume/quit, encrypted RTSP + ENet control, H.264/HEVC video with FEC recovery
-> decoded by VideoToolbox and rendered zero-copy, Opus audio, keyboard/mouse (absolute and
+> box art, launch/resume/quit, encrypted RTSP + ENet control, H.264/HEVC/AV1 video with FEC recovery
+> decoded by VideoToolbox and rendered zero-copy, Opus audio with FEC, keyboard/mouse (absolute and
 > captured-relative)/gamepad input. See [ARCHITECTURE.md](ARCHITECTURE.md) for what's next.
 
 ## Build & run

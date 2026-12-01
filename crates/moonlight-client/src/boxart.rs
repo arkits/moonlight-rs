@@ -3,9 +3,14 @@
 use std::path::PathBuf;
 
 fn dir(host_uuid: &str) -> Option<PathBuf> {
-    let base = directories::ProjectDirs::from("com", "moonlight-rs", "Moonlight")?.cache_dir().join("boxart");
+    let base = directories::ProjectDirs::from("com", "moonlight-rs", "Moonlight")?
+        .cache_dir()
+        .join("boxart");
     // Host ids are UUID-like; refuse anything that could escape the cache directory.
-    host_uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-').then(|| base.join(host_uuid))
+    host_uuid
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        .then(|| base.join(host_uuid))
 }
 
 pub fn load(host_uuid: &str, app_id: u32) -> Option<Vec<u8>> {

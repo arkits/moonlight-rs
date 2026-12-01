@@ -4,7 +4,11 @@ use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 
 /// Parse `aa:bb:cc:dd:ee:ff` (or `-` separated).
 pub fn parse_mac(mac: &str) -> Option<[u8; 6]> {
-    let parts: Vec<u8> = mac.split([':', '-']).map(|p| u8::from_str_radix(p, 16)).collect::<Result<_, _>>().ok()?;
+    let parts: Vec<u8> = mac
+        .split([':', '-'])
+        .map(|p| u8::from_str_radix(p, 16))
+        .collect::<Result<_, _>>()
+        .ok()?;
     parts.try_into().ok()
 }
 
@@ -31,7 +35,13 @@ pub fn wake(mac: [u8; 6], last_known: Option<Ipv4Addr>) -> std::io::Result<()> {
             sent |= sock.send_to(&packet, SocketAddr::from((ip, port))).is_ok();
         }
     }
-    if sent { Ok(()) } else { Err(std::io::Error::other("could not send any Wake-on-LAN packet")) }
+    if sent {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            "could not send any Wake-on-LAN packet",
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -44,7 +54,10 @@ mod tests {
         let p = magic_packet(mac);
         assert_eq!(&p[..6], &[0xFF; 6]);
         assert_eq!(&p[96..], &mac);
-        assert_eq!(parse_mac("00-11-22-33-44-55"), Some([0, 0x11, 0x22, 0x33, 0x44, 0x55]));
+        assert_eq!(
+            parse_mac("00-11-22-33-44-55"),
+            Some([0, 0x11, 0x22, 0x33, 0x44, 0x55])
+        );
         assert_eq!(parse_mac("nope"), None);
     }
 }

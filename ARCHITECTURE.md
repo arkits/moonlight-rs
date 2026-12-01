@@ -61,7 +61,9 @@ machines are sans-IO and tested end-to-end against each other, including the wro
 2. ✅ RTSP (encrypted) + ENet control stream (AES-GCM v2), periodic ping, IDR requests, termination
 3. ✅ Video: RTP → Reed-Solomon FEC (nanors-compatible) → depacketizer → VideoToolbox → gpui `surface()` (zero copy)
 4. ✅ Audio (Opus multistream + cpal), input (keyboard, absolute/relative mouse, scroll, gamepads via gilrs)
-5. Next: AV1 (VideoToolbox on M3+, needs `av1C`), HDR/10-bit (P010 render path), reference-frame
-   invalidation, audio FEC, rumble output, Wake-on-LAN, box-art disk cache, Windows/Linux decoders
-6. `moonlight-host`: Sunshine-compatible server (capture, encode, the server side of pairing,
+5. ✅ AV1 (VideoToolbox, `av1C` built from the sequence header), audio FEC (RS 4+2), Wake-on-LAN,
+   box-art disk cache, ENet RTT in the stats overlay
+6. Next: HDR/10-bit (P010 render path — gpui's surface shader is NV12-only), reference-frame
+   invalidation, rumble output (gilrs has no macOS force feedback), Windows/Linux decoders
+7. `moonlight-host`: Sunshine-compatible server (capture, encode, the server side of pairing,
    RTSP and FEC — `fec::encode` and `ServerPairing` already exist)

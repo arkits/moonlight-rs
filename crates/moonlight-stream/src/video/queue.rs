@@ -167,11 +167,12 @@ impl VideoQueue {
     fn reset_block(&mut self) {
         for s in self.slots.drain(..) {
             if let Some(b) = s
-                && self.pool.len() < 512 {
-                    let mut b = b;
-                    b.clear();
-                    self.pool.push(b);
-                }
+                && self.pool.len() < 512
+            {
+                let mut b = b;
+                b.clear();
+                self.pool.push(b);
+            }
         }
         self.active = false;
         self.received = 0;

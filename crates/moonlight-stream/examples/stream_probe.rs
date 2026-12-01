@@ -99,7 +99,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let t = start.elapsed().as_millis();
         if dump_dir.is_some() {
-            for (i, (x, y)) in [(300i16, 250i16), (1600i16, 800i16)].into_iter().enumerate() {
+            for (i, (x, y)) in [(300i16, 250i16), (1600i16, 800i16)]
+                .into_iter()
+                .enumerate()
+            {
                 let at = 3000 + i as u128 * 2000;
                 if t >= at && t < at + 1000 {
                     session.input.mouse_position(x, y, 1920, 1080);
@@ -107,7 +110,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         } else {
             // Wiggle the mouse to prove input works.
-            session.input.mouse_move(if (t / 500).is_multiple_of(2) { 5 } else { -5 }, 0);
+            session
+                .input
+                .mouse_move(if (t / 500).is_multiple_of(2) { 5 } else { -5 }, 0);
         }
         if let Some(f) = sink.take() {
             last_size = (f.width, f.height);
@@ -126,7 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s = &session.stats;
     let elapsed = start.elapsed().as_secs_f64();
     println!(
-        "frames: received {} decoded {} dropped {} lost {} recovered-pkts {} | {:.1} fps | {:.1} Mbps | frame {}x{} | host latency {:.1} ms | rtt {} ms",
+        "frames: received {} decoded {} dropped {} lost {} recovered-pkts {} | {:.1} fps | {:.1} Mbps | frame {}x{} | host latency {:.1} ms | rtt {} ms | audio pkts {} recovered {} concealed {}",
         s.frames_received.load(Relaxed),
         s.frames_decoded.load(Relaxed),
         s.frames_dropped.load(Relaxed),
@@ -140,6 +145,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             / 10.0
             / s.frames_received.load(Relaxed).max(1) as f64,
         s.rtt_ms.load(Relaxed),
+        s.audio_packets.load(Relaxed),
+        s.audio_recovered.load(Relaxed),
+        s.audio_concealed.load(Relaxed),
     );
     session.stop();
     rt.block_on(http.quit_app())?;

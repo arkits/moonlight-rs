@@ -144,7 +144,7 @@ impl ActiveStream {
         let d_dec = decoded - self.stats.decoded;
         let per = |v: u64, n: u64| if n == 0 { 0.0 } else { v as f64 / n as f64 };
         self.stats.text = format!(
-            "{}x{} {} · {:.0} fps in / {:.0} decoded / {:.0} shown\n{:.1} Mbps · dropped {} · host encode {:.1} ms · net+decode {:.1} ms\nRTT {} ms (±{} ms)",
+            "{}x{} {} · {:.0} fps in / {:.0} decoded / {:.0} shown\n{:.1} Mbps · dropped {} · host encode {:.1} ms · net+decode {:.1} ms\nRTT {} ms (±{} ms) · audio FEC-recovered {} / concealed {}",
             self.current.as_ref().map(|f| f.width).unwrap_or(self.stream_size.0),
             self.current.as_ref().map(|f| f.height).unwrap_or(self.stream_size.1),
             self.codec,
@@ -157,6 +157,8 @@ impl ActiveStream {
             per(decode_us - self.stats.decode_us, d_dec) / 1000.0,
             s.rtt_ms.load(Relaxed),
             s.rtt_var_ms.load(Relaxed),
+            s.audio_recovered.load(Relaxed),
+            s.audio_concealed.load(Relaxed),
         )
         .into();
         self.stats = StatsSampler {

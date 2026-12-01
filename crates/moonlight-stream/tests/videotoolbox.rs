@@ -20,7 +20,10 @@ fn split_annexb(data: &[u8], is_aud: impl Fn(u8) -> bool) -> Vec<Vec<u8>> {
         i += 1;
     }
     starts.push(data.len());
-    starts.windows(2).map(|w| data[w[0]..w[1]].to_vec()).collect()
+    starts
+        .windows(2)
+        .map(|w| data[w[0]..w[1]].to_vec())
+        .collect()
 }
 
 fn split_av1(data: &[u8]) -> Vec<Vec<u8>> {
@@ -40,7 +43,14 @@ fn run(format: VideoFormats, aus: Vec<Vec<u8>>) {
     dec.setup(format, 320, 240, 30).unwrap();
     let mut decoded = 0;
     for (i, data) in aus.into_iter().enumerate() {
-        let au = AccessUnit { frame_index: i as u32 + 1, data, is_idr: i == 0, rtp_timestamp: i as u32 * 3000, receive_time: Instant::now(), host_latency_100us: None };
+        let au = AccessUnit {
+            frame_index: i as u32 + 1,
+            data,
+            is_idr: i == 0,
+            rtp_timestamp: i as u32 * 3000,
+            receive_time: Instant::now(),
+            host_latency_100us: None,
+        };
         assert!(dec.decode(&au), "{format:?}: frame {i} failed to decode");
         if let Some(f) = sink.take() {
             assert_eq!((f.width, f.height), (320, 240));
@@ -62,7 +72,10 @@ fn decodes_hevc() {
         return;
     }
     let data = include_bytes!("fixtures/hevc.annexb");
-    run(VideoFormats::H265, split_annexb(data, |h| (h >> 1) & 0x3F == 35));
+    run(
+        VideoFormats::H265,
+        split_annexb(data, |h| (h >> 1) & 0x3F == 35),
+    );
 }
 
 #[test]

@@ -84,30 +84,34 @@ impl MoonlightApp {
                 .into_any_element()
             })
             .collect();
-        let codecs = [(VideoFormats::H264, "H.264"), (VideoFormats::H265, "HEVC"), (VideoFormats::AV1_MAIN8, "AV1")]
-            .into_iter()
-            .map(|(flag, label)| {
-                chip(
-                    ("codec", flag.bits()),
-                    label,
-                    s.video_formats.contains(flag),
-                    cx,
-                    cx.listener(move |this, _, _, cx| {
-                        this.update_settings(
-                            |s| {
-                                s.video_formats.toggle(flag);
-                                // H.264 is the universal fallback; never allow an empty set.
-                                if s.video_formats.is_empty() {
-                                    s.video_formats = VideoFormats::H264;
-                                }
-                            },
-                            cx,
-                        )
-                    }),
-                )
-                .into_any_element()
-            })
-            .collect();
+        let codecs = [
+            (VideoFormats::H264, "H.264"),
+            (VideoFormats::H265, "HEVC"),
+            (VideoFormats::AV1_MAIN8, "AV1"),
+        ]
+        .into_iter()
+        .map(|(flag, label)| {
+            chip(
+                ("codec", flag.bits()),
+                label,
+                s.video_formats.contains(flag),
+                cx,
+                cx.listener(move |this, _, _, cx| {
+                    this.update_settings(
+                        |s| {
+                            s.video_formats.toggle(flag);
+                            // H.264 is the universal fallback; never allow an empty set.
+                            if s.video_formats.is_empty() {
+                                s.video_formats = VideoFormats::H264;
+                            }
+                        },
+                        cx,
+                    )
+                }),
+            )
+            .into_any_element()
+        })
+        .collect();
         let audio = [
             (AudioConfig::Stereo, "Stereo"),
             (AudioConfig::Surround51, "5.1"),

@@ -282,7 +282,9 @@ impl VideoToolboxDecoder {
                 let atoms: CFDictionary<CFString, CFType> =
                     CFDictionary::from_CFType_pairs(&[(CFString::new("av1C"), config.as_CFType())]);
                 let ext: CFDictionary<CFString, CFType> = CFDictionary::from_CFType_pairs(&[(
-                    CFString::wrap_under_get_rule(kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms),
+                    CFString::wrap_under_get_rule(
+                        kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms,
+                    ),
                     atoms.as_CFType(),
                 )]);
                 CMVideoFormatDescriptionCreate(
@@ -396,12 +398,21 @@ impl VideoToolboxDecoder {
         } else {
             let hevc = self.codec == Codec::Hevc;
             for nal in nal_units(&au.data) {
-                let is_param = if hevc { matches!((nal[0] >> 1) & 0x3F, 32..=34) } else { matches!(nal[0] & 0x1F, 7 | 8) };
-                let is_aud = if hevc { (nal[0] >> 1) & 0x3F == 35 } else { nal[0] & 0x1F == 9 };
+                let is_param = if hevc {
+                    matches!((nal[0] >> 1) & 0x3F, 32..=34)
+                } else {
+                    matches!(nal[0] & 0x1F, 7 | 8)
+                };
+                let is_aud = if hevc {
+                    (nal[0] >> 1) & 0x3F == 35
+                } else {
+                    nal[0] & 0x1F == 9
+                };
                 if is_param {
                     new_params.push(nal.to_vec());
                 } else if !is_aud {
-                    self.avcc.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+                    self.avcc
+                        .extend_from_slice(&(nal.len() as u32).to_be_bytes());
                     self.avcc.extend_from_slice(nal);
                 }
             }
@@ -555,7 +566,11 @@ impl PixelBuffer {
     pub fn luma_pgm(&self) -> Vec<u8> {
         let pb = self.to_cv_pixel_buffer();
         pb.lock_base_address(1); // kCVPixelBufferLock_ReadOnly
-        let (w, h, stride) = (pb.get_width_of_plane(0), pb.get_height_of_plane(0), pb.get_bytes_per_row_of_plane(0));
+        let (w, h, stride) = (
+            pb.get_width_of_plane(0),
+            pb.get_height_of_plane(0),
+            pb.get_bytes_per_row_of_plane(0),
+        );
         let base = unsafe { pb.get_base_address_of_plane(0) } as *const u8;
         let mut out = format!("P5\n{w} {h}\n255\n").into_bytes();
         for y in 0..h {

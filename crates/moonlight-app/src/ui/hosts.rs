@@ -110,10 +110,12 @@ impl MoonlightApp {
                         .flex()
                         .gap_2()
                         .when(can_wake, |el| {
-                            el.child(button(("wake", ix), "Wake").on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.wake_host(&wake_uuid, cx);
-                            })))
+                            el.child(button(("wake", ix), "Wake").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.wake_host(&wake_uuid, cx);
+                                },
+                            )))
                         })
                         .when(paired, |el| {
                             el.child(button(("unpair", ix), "Unpair").on_click(cx.listener(

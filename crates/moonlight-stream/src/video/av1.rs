@@ -42,7 +42,11 @@ pub fn obus(mut data: &[u8]) -> impl Iterator<Item = Obu<'_>> {
             data.len().checked_sub(off)?
         };
         let end = off.checked_add(size).filter(|&e| e <= data.len())?;
-        let obu = Obu { obu_type, raw: &data[..end], payload: &data[off..end] };
+        let obu = Obu {
+            obu_type,
+            raw: &data[..end],
+            payload: &data[off..end],
+        };
         data = &data[end..];
         Some(obu)
     })
@@ -95,7 +99,10 @@ pub struct SequenceHeader {
 
 /// Parse a sequence header OBU payload (AV1 spec §5.5).
 pub fn parse_sequence_header(payload: &[u8]) -> Option<SequenceHeader> {
-    let mut b = Bits { data: payload, pos: 0 };
+    let mut b = Bits {
+        data: payload,
+        pos: 0,
+    };
     let profile = b.f(3)? as u8;
     let _still_picture = b.flag()?;
     let reduced = b.flag()?;
@@ -242,7 +249,9 @@ mod tests {
     #[test]
     fn parses_sequence_header() {
         // Sequence header OBU from a 1920x1080 8-bit 4:2:0 main-profile SVT-AV1 stream.
-        let obu = [0x0a, 0x0b, 0x00, 0x00, 0x00, 0x4a, 0xab, 0xbf, 0xc3, 0x71, 0x2b, 0xe4, 0x01];
+        let obu = [
+            0x0a, 0x0b, 0x00, 0x00, 0x00, 0x4a, 0xab, 0xbf, 0xc3, 0x71, 0x2b, 0xe4, 0x01,
+        ];
         let o = obus(&obu).next().unwrap();
         assert_eq!(o.obu_type, OBU_SEQUENCE_HEADER);
         let seq = parse_sequence_header(o.payload).unwrap();

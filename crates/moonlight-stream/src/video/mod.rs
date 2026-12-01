@@ -52,6 +52,10 @@ pub struct VideoStats {
     /// ENet round-trip time to the host (control stream).
     pub rtt_ms: std::sync::atomic::AtomicU32,
     pub rtt_var_ms: std::sync::atomic::AtomicU32,
+    /// Audio packets handed to the Opus decoder (including concealed ones).
+    pub audio_packets: AtomicU64,
+    pub audio_recovered: AtomicU64,
+    pub audio_concealed: AtomicU64,
 }
 
 pub struct VideoStream {
@@ -116,10 +120,10 @@ pub fn start(
                     &stop,
                     &stats,
                     &saw_video,
-                )
-                    && !stop.load(Ordering::Relaxed) {
-                        let _ = events.send(SessionEvent::Terminated(reason));
-                    }
+                ) && !stop.load(Ordering::Relaxed)
+                {
+                    let _ = events.send(SessionEvent::Terminated(reason));
+                }
             })?
     };
     Ok(VideoStream {
