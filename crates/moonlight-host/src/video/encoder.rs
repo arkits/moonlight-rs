@@ -204,6 +204,10 @@ fn tune(name: &str, priv_data: *mut std::ffi::c_void, cfg: &EncoderConfig) {
             set("zerolatency", "1");
             set("delay", "0");
             set("forced-idr", "1");
+            // `refs` only sets numRefL0; the SPS/DPB limit is `dpb_size`.
+            if cfg.max_ref_frames > 0 {
+                set("dpb_size", &cfg.max_ref_frames.to_string());
+            }
         }
         n if n.ends_with("_amf") => {
             set("usage", "ultralowlatency");
@@ -370,7 +374,10 @@ impl Encoder {
 
     /// Scale/convert `src` into the encoder's format and encode it. `out` is
     /// called for every access unit produced (normally exactly one).
-    pub fn encode(&mut self, src: *const ff::AVFrame, force_idr: bool, mut out: impl FnMut(EncodedFrame)) -> anyhow::Result<()> {
+    ///
+    /// # Safety
+    /// `src` must point to a valid `AVFrame` for the duration of the call.
+    pub unsafe fn encode(&mut self, src: *const ff::AVFrame, force_idr: bool, mut out: impl FnMut(EncodedFrame)) -> anyhow::Result<()> {
         unsafe {
             if self.hw_input && (*src).format == (*self.ctx).pix_fmt as c_int {
                 // GPU surface straight in: just retag a new reference.
@@ -448,11 +455,12 @@ impl VideoEncoder for Encoder {
     fn encode(&mut self, frame: &Frame, _index: u32, req: Request, out: &mut dyn FnMut(EncodedFrame)) -> anyhow::Result<()> {
         let force_idr = req != Request::None;
         match frame {
-            Frame::Av(f) => Encoder::encode(self, f.as_ptr(), force_idr, out),
+            // SAFETY: `f` (and the converted buffer below) outlive the call.
+            Frame::Av(f) => unsafe { Encoder::encode(self, f.as_ptr(), force_idr, out) },
             #[cfg(target_os = "macos")]
             Frame::PixelBuffer(pb) => {
                 let f = pb.to_avframe()?;
-                Encoder::encode(self, f.as_ptr(), force_idr, out)
+                unsafe { Encoder::encode(self, f.as_ptr(), force_idr, out) }
             }
         }
     }
@@ -475,13 +483,15 @@ impl Drop for Encoder {
 /// Prefer NV12 (what hardware encoders eat natively), then planar 4:2:0.
 unsafe fn pick_pix_fmt(codec: *const ff::AVCodec) -> ff::AVPixelFormat {
     use ff::AVPixelFormat::*;
-    let mut supported = Vec::new();
-    #[allow(deprecated)]
-    let mut p = unsafe { (*codec).pix_fmts };
-    while !p.is_null() && unsafe { *p } != AV_PIX_FMT_NONE {
-        supported.push(unsafe { *p });
-        p = unsafe { p.add(1) };
-    }
+    // `AVCodec::pix_fmts` is gone in FFmpeg 9; this API exists since 7.1.
+    let mut configs: *const std::ffi::c_void = std::ptr::null();
+    let mut n: c_int = 0;
+    let ret = unsafe { ff::avcodec_get_supported_config(std::ptr::null(), codec, ff::AVCodecConfig::AV_CODEC_CONFIG_PIX_FORMAT, 0, &mut configs, &mut n) };
+    let supported: Vec<ff::AVPixelFormat> = if ret >= 0 && !configs.is_null() && n > 0 {
+        unsafe { std::slice::from_raw_parts(configs.cast::<ff::AVPixelFormat>(), n as usize) }.to_vec()
+    } else {
+        Vec::new() // NULL means "any format".
+    };
     for want in [AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P] {
         if supported.is_empty() || supported.contains(&want) {
             return want;
@@ -501,7 +511,7 @@ pub fn probe() -> Vec<(Codec, String)> {
             let mut pattern = crate::video::capture::TestPattern::new(1280, 720);
             let frame = pattern.next_frame(0);
             let mut ok = false;
-            let r = enc.encode(frame, true, |_| ok = true);
+            let r = unsafe { enc.encode(frame, true, |_| ok = true) };
             if r.is_ok() {
                 found.push((codec, enc.name.clone()));
             } else {
@@ -526,7 +536,7 @@ mod tests {
         let mut aus: Vec<(Vec<u8>, bool)> = Vec::new();
         for i in 0..10 {
             let f = pattern.next_frame(i);
-            enc.encode(f, i == 0 || i == 6, |e| aus.push((e.data.to_vec(), e.keyframe))).unwrap();
+            unsafe { enc.encode(f, i == 0 || i == 6, |e| aus.push((e.data.to_vec(), e.keyframe))) }.unwrap();
         }
         assert!(aus.len() >= 8, "only {} frames out", aus.len());
         assert!(aus[0].1, "first frame must be a keyframe");

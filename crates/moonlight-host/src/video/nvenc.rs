@@ -27,6 +27,9 @@ const fn struct_version(v: u32) -> u32 {
     API_VERSION | (v << 16) | (0x7 << 28)
 }
 const FUNCTION_LIST_VER: u32 = struct_version(2);
+/// C enums are `i32` under MSVC but `u32` from bindgen on Linux.
+#[allow(clippy::unnecessary_cast)]
+const FORCE_IDR: u32 = (NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS) as u32;
 const OPEN_SESSION_VER: u32 = struct_version(1);
 const PRESET_CONFIG_VER: u32 = struct_version(4) | (1 << 31);
 const CONFIG_VER: u32 = struct_version(8) | (1 << 31);
@@ -461,7 +464,7 @@ impl VideoEncoder for NvEncoder {
         let mut recovering = false;
         let mut flags = 0u32;
         match req {
-            Request::Idr => flags |= NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS,
+            Request::Idr => flags |= FORCE_IDR,
             Request::Invalidate { start, end } if self.rfi => {
                 // Timestamps are frame indices, so invalidate exactly the lost range.
                 for i in start..=end.min(start.saturating_add(16)) {
@@ -469,7 +472,7 @@ impl VideoEncoder for NvEncoder {
                 }
                 recovering = true;
             }
-            Request::Invalidate { .. } => flags |= NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS,
+            Request::Invalidate { .. } => flags |= FORCE_IDR,
             Request::None => {}
         }
         let (input, fmt, mapped) = match self.device {

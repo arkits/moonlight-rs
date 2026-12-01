@@ -54,7 +54,7 @@ define_class!(
             let image = unsafe { CMSampleBufferGetImageBuffer(sample as *const CMSampleBuffer as *const c_void) };
             if !image.is_null() {
                 // Drop rather than block SCK's queue if the encoder is behind.
-                let _ = self.ivars().tx.try_send(PixelBuffer::retain(image));
+                let _ = self.ivars().tx.try_send(unsafe { PixelBuffer::retain(image) });
             }
         }
     }

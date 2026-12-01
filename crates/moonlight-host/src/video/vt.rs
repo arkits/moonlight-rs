@@ -176,7 +176,10 @@ impl PixelBuffer {
         Self(pb)
     }
     /// Retain a borrowed reference.
-    pub fn retain(pb: CVPixelBufferRef) -> Self {
+    ///
+    /// # Safety
+    /// `pb` must be a valid `CVPixelBuffer`.
+    pub unsafe fn retain(pb: CVPixelBufferRef) -> Self {
         unsafe { CFRetain(pb) };
         Self(pb)
     }
@@ -231,7 +234,8 @@ impl PixelBuffer {
 
 impl Clone for PixelBuffer {
     fn clone(&self) -> Self {
-        Self::retain(self.0)
+        // SAFETY: we hold a reference to a valid buffer.
+        unsafe { Self::retain(self.0) }
     }
 }
 

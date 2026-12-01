@@ -22,7 +22,10 @@ unsafe impl Send for AvFrame {}
 
 impl AvFrame {
     /// Take a new reference to `src`'s buffers.
-    pub fn new_ref(src: *const ff::AVFrame) -> Self {
+    ///
+    /// # Safety
+    /// `src` must point to a valid, reference-counted `AVFrame`.
+    pub unsafe fn new_ref(src: *const ff::AVFrame) -> Self {
         unsafe {
             let f = ff::av_frame_alloc();
             ff::av_frame_ref(f, src);
@@ -39,7 +42,8 @@ impl AvFrame {
         unsafe { std::mem::transmute::<c_int, ff::AVPixelFormat>((*self.0).format) }
     }
     pub fn clone_ref(&self) -> Self {
-        Self::new_ref(self.0)
+        // SAFETY: we own a valid frame reference.
+        unsafe { Self::new_ref(self.0) }
     }
 }
 
@@ -199,7 +203,8 @@ impl PacedPattern {
 
 impl Capture for PacedPattern {
     fn next_frame(&mut self) -> anyhow::Result<Option<Frame>> {
-        Ok(Some(Frame::Av(AvFrame::new_ref(self.tick()))))
+        // SAFETY: the pattern owns a valid frame.
+        Ok(Some(Frame::Av(unsafe { AvFrame::new_ref(self.tick()) })))
     }
     fn size(&self) -> (u32, u32) {
         (self.pattern.width, self.pattern.height)
