@@ -86,6 +86,21 @@ pub struct Shared {
     /// Captured surface size, for absolute mouse positions.
     pub capture_size: Mutex<(u32, u32)>,
     pub started: Instant,
+    /// Latest video statistics (refreshed every second) for UIs.
+    pub live: Mutex<LiveStats>,
+}
+
+/// A snapshot of how the stream is doing.
+#[derive(Debug, Clone, Default)]
+pub struct LiveStats {
+    pub encoder: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub encode_ms: f64,
+    pub mbps: f64,
+    pub keyframes: u32,
+    pub recoveries: u32,
 }
 
 impl Shared {
@@ -164,6 +179,7 @@ pub fn start(host: Arc<Host>, launch: LaunchSession, params: StreamParams) -> an
         fatal: Mutex::new(None),
         capture_size: Mutex::new((params.width, params.height)),
         started: Instant::now(),
+        live: Mutex::new(LiveStats::default()),
     });
     let (input_tx, input_rx) = crossbeam_channel::unbounded();
     let (feedback_tx, feedback_rx) = crossbeam_channel::unbounded();

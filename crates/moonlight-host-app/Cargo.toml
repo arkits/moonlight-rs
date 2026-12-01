@@ -1,0 +1,27 @@
+[package]
+name = "moonlight-host-app"
+description = "Desktop app for moonlight-host: pairing, clients, apps, live session status"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "moonlight-host-app"
+path = "src/main.rs"
+
+[dependencies]
+moonlight-host = { path = "../moonlight-host" }
+gpui.workspace = true
+gpui_platform.workspace = true
+gpuikit.workspace = true
+tokio.workspace = true
+futures.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+directories.workspace = true
+
+[features]
+default = ["runtime_shaders"]
+runtime_shaders = ["gpuikit/runtime_shaders"]

@@ -57,6 +57,8 @@ pub struct Host {
     /// PINs entered by the operator (stdin / `/pin`).
     pub pin_tx: tokio::sync::watch::Sender<Option<String>>,
     pub launch: Mutex<Option<LaunchSession>>,
+    /// Device name of a client waiting for its pairing PIN (for UIs).
+    pub pairing_request: Mutex<Option<String>>,
     /// Parameters from the client's RTSP ANNOUNCE, used by PLAY.
     pub announced: Mutex<Option<crate::stream::StreamParams>>,
     /// The running stream, if any.
@@ -80,6 +82,7 @@ impl Host {
             pairing: Mutex::new(HashMap::new()),
             pin_tx,
             launch: Mutex::new(None),
+            pairing_request: Mutex::new(None),
             announced: Mutex::new(None),
             stream: Mutex::new(None),
             app_process: Mutex::new(None),
@@ -102,6 +105,25 @@ impl Host {
         if let Err(e) = s.save(&self.state_path) {
             tracing::error!("saving host state: {e}");
         }
+    }
+
+    /// Add an app (a command to run, or the desktop when `command` is empty).
+    pub fn add_app(&self, title: &str, command: Option<String>) {
+        let mut s = self.state.lock().unwrap();
+        let id = s.apps.iter().map(|a| a.id).max().unwrap_or(0).max(1000) + 1;
+        s.apps.push(crate::state::AppEntry { id, title: title.to_string(), command, display: None });
+        let _ = s.save(&self.state_path);
+    }
+
+    pub fn remove_app(&self, id: u32) {
+        let mut s = self.state.lock().unwrap();
+        s.apps.retain(|a| a.id != id);
+        let _ = s.save(&self.state_path);
+    }
+
+    /// The running stream's live statistics.
+    pub fn live(&self) -> Option<crate::stream::LiveStats> {
+        self.stream.lock().unwrap().as_ref().map(|s| s.shared.live.lock().unwrap().clone())
     }
 
     pub fn remove_client(&self, unique_id: &str) {

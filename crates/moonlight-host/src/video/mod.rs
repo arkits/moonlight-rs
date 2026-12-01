@@ -153,6 +153,7 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
     let mut next = Some(first);
     let mut last_encode = Instant::now();
     let mut t = Timing { since: Some(Instant::now()), ..Default::default() };
+    let mut log_every = 0u32;
 
     while !shared.stopping() {
         let frame = match next.take() {
@@ -214,7 +215,23 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
         t.frames += 1;
 
         let since = t.since.unwrap();
-        if since.elapsed() >= Duration::from_secs(5) {
+        if since.elapsed() >= Duration::from_secs(1) {
+            let secs = since.elapsed().as_secs_f64();
+            let n = t.frames.max(1) as f64;
+            *shared.live.lock().unwrap() = crate::stream::LiveStats {
+                encoder: encoder.name().to_string(),
+                width: cw,
+                height: ch,
+                fps: t.frames as f64 / secs,
+                encode_ms: t.encode.as_secs_f64() * 1000.0 / n,
+                mbps: t.bytes as f64 * 8.0 / 1e6 / secs,
+                keyframes: t.keyframes,
+                recoveries: t.recoveries,
+            };
+            log_every += 1;
+        }
+        if since.elapsed() >= Duration::from_secs(1) && log_every >= 5 {
+            log_every = 0;
             let secs = since.elapsed().as_secs_f64();
             let n = t.frames.max(1) as f64;
             tracing::info!(
@@ -226,6 +243,8 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
                 recoveries = t.recoveries,
                 "video"
             );
+        }
+        if since.elapsed() >= Duration::from_secs(1) {
             t = Timing { since: Some(Instant::now()), ..Default::default() };
         }
     }

@@ -39,7 +39,8 @@ State (client identity, paired hosts, settings) is stored in
 | `moonlight-client` | Async (tokio) NvHTTP client over pinned mutual TLS, pairing driver, mDNS discovery, persistence |
 | `moonlight-stream` | Pure-Rust streaming engine (replaces moonlight-common-c): RTSP, ENet control, video FEC/depacketizer, Opus audio, input, VideoToolbox decoder |
 | `moonlight-app` | gpui/gpuikit desktop app |
-| `moonlight-host` | Sunshine-compatible host: NvHTTP + pairing, RTSP, ENet control, capture → FFmpeg encode → FEC packetizer, Opus audio, input injection |
+| `moonlight-host-app` | gpui desktop app for the host (pairing, clients, apps, live stats, start at login) |
+| `moonlight-host` | Sunshine-compatible host (library + CLI): NvHTTP + pairing, RTSP, ENet control, capture → FFmpeg encode → FEC packetizer, Opus audio, input injection |
 
 ## Platforms
 
@@ -57,6 +58,11 @@ macOS, `--features ffmpeg` plus `MOONLIGHT_DECODER=ffmpeg` exercises the FFmpeg 
 `cargo run -p moonlight-app --example gamepads` lists controllers and test-rumbles them.
 
 ## Host (`moonlight-host`)
+
+**Desktop app:** `cargo run -p moonlight-host-app --release` — status, pairing (a PIN prompt
+appears when a device asks to pair), paired devices, apps, live session stats (resolution, fps,
+bitrate, encode time, recoveries) and *Start at login* (LaunchAgent / `Run` key / XDG autostart;
+starts hidden with `--hidden`). The CLI below runs the same host headless.
 
 ```sh
 cargo run -p moonlight-host --release                 # stream this machine's screen
@@ -114,7 +120,8 @@ Gamepads:
   signed with Apple's `com.apple.developer.hid.virtual.device` entitlement. Unsigned builds log a
   warning and ignore gamepads.
 
-Apps live in the host state file (`host.json` in the platform config dir, or
+Each extra display shows up as its own app ("Desktop 2 (2560×1440)"), so clients pick a
+monitor by launching it. Apps live in the host state file (`host.json` in the platform config dir, or
 `$MOONLIGHT_HOST_STATE`). The default is `Desktop`; add entries like
 `{"id": 1001, "title": "Steam", "command": "steam -bigpicture"}`. The command starts on
 launch and is killed on quit.

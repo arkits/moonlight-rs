@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "moonlight_host"
+path = "src/lib.rs"
+
 [[bin]]
 name = "moonlight-host"
 path = "src/main.rs"

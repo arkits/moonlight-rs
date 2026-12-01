@@ -3803,6 +3803,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonlight-host-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "directories",
+ "futures",
+ "gpui-platform-gpui-unofficial",
+ "gpui-unofficial",
+ "gpuikit",
+ "moonlight-host",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "moonlight-stream"
 version = "0.1.0"
 dependencies = [

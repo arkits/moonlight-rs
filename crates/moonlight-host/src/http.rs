@@ -323,6 +323,7 @@ async fn wait_for_pin(host: &Host, device: &str) -> Option<String> {
         "pairing request from \"{device}\": type the PIN shown on the client and press Enter \
          (or GET http://127.0.0.1:{DEFAULT_HTTP_PORT}/pin?pin=NNNN)"
     );
+    *host.pairing_request.lock().unwrap() = Some(device.to_string());
     let wait = async {
         loop {
             rx.changed().await.ok()?;
@@ -331,7 +332,9 @@ async fn wait_for_pin(host: &Host, device: &str) -> Option<String> {
             }
         }
     };
-    tokio::time::timeout(PIN_TIMEOUT, wait).await.ok().flatten()
+    let pin = tokio::time::timeout(PIN_TIMEOUT, wait).await.ok().flatten();
+    host.pairing_request.lock().unwrap().take();
+    pin
 }
 
 fn launch(host: &Arc<Host>, q: &HashMap<String, String>, local: Option<SocketAddr>, unique_id: &str, resume: bool) -> (u16, String) {
