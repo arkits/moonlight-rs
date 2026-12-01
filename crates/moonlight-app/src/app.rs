@@ -56,6 +56,8 @@ pub enum Modal {
     Busy {
         message: SharedString,
     },
+    /// Explain the admin-password requirement before enabling the AWDL pause.
+    ConfirmAwdl,
 }
 
 #[derive(Clone)]
@@ -836,6 +838,7 @@ impl MoonlightApp {
         }
         #[cfg(target_os = "macos")]
         if self.settings.pause_awdl {
+            self.info("Pausing AirDrop for this stream — macOS will ask for your administrator password.", cx);
             // The admin prompt blocks; run it off the UI thread and attach the guard after.
             let (tx, rx) = futures::channel::oneshot::channel();
             std::thread::spawn(move || {
@@ -845,9 +848,14 @@ impl MoonlightApp {
                 let result = rx.await;
                 this.update(cx, |this, cx| match result {
                     Ok(Ok(guard)) => match this.stream.as_mut() {
-                        Some(s) => s.awdl = Some(guard),
+                        Some(s) => {
+                            s.awdl = Some(guard);
+                            this.banner = None;
+                            cx.notify();
+                        }
                         None => drop(guard),
                     },
+                    Ok(Err(e)) if e.contains("-128") => this.info("AirDrop stays on for this stream (password prompt cancelled).", cx),
                     Ok(Err(e)) => this.error(format!("Couldn't pause AirDrop: {e}"), cx),
                     Err(_) => {}
                 })

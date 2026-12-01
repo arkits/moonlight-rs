@@ -17,7 +17,7 @@ use gpui::{
     Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     NavigationDirection, ObjectFit, ParentElement, Pixels, Point, RenderImage, ScrollDelta,
-    ScrollWheelEvent, Styled, StyledImage, Window, div, rgb,
+    ScrollWheelEvent, Styled, StyledImage, Window, div, px, rgb,
 };
 use moonlight_stream::Session;
 use moonlight_stream::decoder::{DecodedFrame, FrameImage, FrameSink};
@@ -276,18 +276,18 @@ impl MoonlightApp {
             ),
         })
         .when_some(stats_text, |el, text| {
+            use crate::ui::style::*;
             el.child(
-                div()
+                floating()
                     .absolute()
-                    .top_2()
-                    .right_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(gpui::rgba(0x000000aa))
-                    .text_color(rgb(0xe6e6e6))
-                    .text_xs()
-                    .font_family("Menlo")
+                    .top(px(10.))
+                    .right(px(10.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .bg(ca(SURFACE_2, 0.9))
+                    .text_color(c(TEXT))
+                    .text_size(px(T_XS))
+                    .font_family(MONO)
                     .child(if text.is_empty() { "Collecting statistics…".into() } else { text })
                     .children(graphs),
             )
@@ -303,14 +303,13 @@ impl MoonlightApp {
                     .flex()
                     .justify_center()
                     .child(
-                        div()
-                            .px_4()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(gpui::rgba(0x000000b0))
-                            .text_color(rgb(0xe6e6e6))
-                            .text_sm()
-                            .child("Move the pointer to the top for controls · Ctrl+Alt+Shift+Q disconnects · +Z releases the mouse"),
+                        crate::ui::style::floating()
+                            .px(px(14.))
+                            .py(px(8.))
+                            .font_family(crate::ui::style::FONT)
+                            .text_size(px(crate::ui::style::T_SM))
+                            .text_color(crate::ui::style::c(crate::ui::style::MUTED))
+                            .child("Move the pointer to the top for controls  ·  Ctrl+Alt+Shift+Q disconnects  ·  +Z releases the mouse"),
                     ),
             )
         })
@@ -320,17 +319,21 @@ impl MoonlightApp {
     /// Controls shown along the top edge while streaming.
     fn toolbar(stats_on: bool, logging: bool, captured: bool, fullscreen: bool, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::menu::*;
+        use crate::ui::style::*;
         let button = |id: &'static str, label: &'static str, active: bool, danger: bool, action: Box<dyn gpui::Action>, cx: &mut Context<Self>| {
             div()
                 .id(id)
-                .px_3()
-                .py_1()
-                .rounded_md()
+                .h(px(26.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(R_SM))
                 .cursor_pointer()
-                .text_sm()
-                .text_color(rgb(if danger { 0xfca5a5 } else { 0xe6e6e6 }))
-                .bg(if active { gpui::rgba(0xffffff30) } else { gpui::rgba(0x00000000) })
-                .hover(|s| s.bg(gpui::rgba(0xffffff22)))
+                .text_size(px(T_SM))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(if danger { c(DANGER) } else if active { c(TEXT) } else { c(MUTED) })
+                .when(active, |el| el.bg(c(SURFACE_3)))
+                .hover(|s| s.bg(c(SURFACE_3)).text_color(c(TEXT)))
                 // Swallow the clicks so they don't reach the host.
                 .on_mouse_down(MouseButton::Left, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
@@ -339,21 +342,16 @@ impl MoonlightApp {
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(label)
         };
-        div().absolute().top_2().left_0().right_0().flex().justify_center().child(
-            div()
+        div().absolute().top(px(10.)).left_0().right_0().flex().justify_center().child(
+            floating()
                 .flex()
                 .items_center()
-                .gap_1()
-                .px_2()
-                .py_1()
-                .rounded_lg()
-                .bg(gpui::rgba(0x000000c8))
-                .border_1()
-                .border_color(gpui::rgba(0xffffff20))
-                .font_family(".SystemUIFont")
+                .gap(px(2.))
+                .p(px(4.))
+                .font_family(FONT)
                 .child(button("tb-disconnect", "Disconnect", false, false, Box::new(Disconnect), cx))
                 .child(button("tb-quit", "Quit app", false, true, Box::new(DisconnectAndQuitApp), cx))
-                .child(div().w(gpui::px(1.)).h(gpui::px(16.)).bg(gpui::rgba(0xffffff30)))
+                .child(div().mx(px(4.)).w(px(1.)).h(px(14.)).bg(line_strong()))
                 .child(button("tb-stats", "Stats", stats_on, false, Box::new(ToggleStats), cx))
                 .child(button("tb-log", "Log", logging, false, Box::new(ToggleStatsLog), cx))
                 .child(button("tb-mouse", "Capture mouse", captured, false, Box::new(ToggleMouseCapture), cx))

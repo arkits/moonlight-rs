@@ -78,7 +78,7 @@ machines are sans-IO and tested end-to-end against each other, including the wro
    blocking paced UDP sends, real-time thread priorities; X11 text input; virtual gamepads on
    Windows (ViGEmBus, with rumble) and macOS (IOHIDUserDevice, entitlement required)
 
-10. ✅ Client redesign (glass, glow, motion, controller navigation), menu bar + in-stream
+10. ✅ Client redesign (Raycast-style design system shared with the host app, bundled fonts, controller navigation), menu bar + in-stream
     toolbar, auto-reconnect, learned auto bitrate, AWDL pause, CSV stats with network/decoder/
     host gap metrics; host desktop app; per-display Desktop apps; direct NVENC with RFI; HDR10
     end to end (gpui EDR surfaces, VideoToolbox / NVENC Main10, HDR mode message); CI

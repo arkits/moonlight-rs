@@ -307,19 +307,19 @@ impl Stats {
             .child(label(format!("frame time (ms, line = {target:.1})")))
             .child(bars(frames, target * 3.0, Some(target), move |v| {
                 if v <= target * 1.5 {
-                    0x4ade80
+                    0x4cc38a
                 } else if v <= target * 2.5 {
-                    0xfacc15
+                    0xe8a33d
                 } else {
-                    0xf87171
+                    0xef6b6b
                 }
             }))
             .child(label("Mbps (60 s)".into()))
-            .child(bars(mbps.clone(), mbps.iter().copied().fold(1.0, f32::max) * 1.1, None, |_| 0x60a5fa))
+            .child(bars(mbps.clone(), mbps.iter().copied().fold(1.0, f32::max) * 1.1, None, |_| 0x9d9da6))
             .child(label("RTT ms (60 s)".into()))
-            .child(bars(rtt.clone(), rtt.iter().copied().fold(10.0, f32::max) * 1.1, None, |v| if v > 40.0 { 0xf87171 } else { 0xc084fc }))
+            .child(bars(rtt.clone(), rtt.iter().copied().fold(10.0, f32::max) * 1.1, None, |v| if v > 40.0 { 0xef6b6b } else { 0x9d9da6 }))
             .child(label("fps shown (60 s)".into()))
-            .child(bars(fps, fps_max * 1.1, Some(fps_max), |_| 0x4ade80))
+            .child(bars(fps, fps_max * 1.1, Some(fps_max), |_| 0x4cc38a))
     }
 }
 
@@ -330,7 +330,7 @@ impl Drop for Stats {
 }
 
 fn label(text: String) -> impl IntoElement {
-    div().text_color(rgb(0x9a9a9a)).text_xs().child(text)
+    div().text_color(rgb(0x66666e)).text_xs().child(text)
 }
 
 /// A bar chart: one bar per value, newest on the right, scaled to `max`.

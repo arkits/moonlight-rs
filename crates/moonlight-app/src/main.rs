@@ -44,6 +44,7 @@ fn main() {
         .with_assets(gpuikit::assets())
         .run(|cx: &mut App| {
             gpuikit::init(cx);
+            ui::style::install(cx);
             menu::install(cx);
             let window = cx
                 .open_window(

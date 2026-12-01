@@ -1,94 +1,169 @@
-//! Visual language: a dark, Steam-like palette with frosted "liquid glass"
-//! panels, soft glows and small entrance animations.
+//! Design system — quiet, precise, Raycast-like.
 //!
-//! gpui has no backdrop blur per element, so glass is layered: the window itself
-//! uses macOS vibrancy (the desktop shows through, blurred), panels are
-//! translucent gradients with a bright 1 px top edge, and depth comes from
-//! large, soft, coloured shadows ("glow").
+//! - Neutral near-black surfaces separated by hairlines, not gradients or glow.
+//! - One accent, "moon amber", reserved for the primary action, selection and focus.
+//! - One typeface (Instrument Sans) at a fixed scale; JetBrains Mono for numbers,
+//!   PINs, statistics and key caps.
+//! - Depth only for things that float (modals, toasts, the stream toolbar).
+//! - Motion is a short fade, nothing more.
+//!
+//! Shared by the client (`moonlight-app`) and the host app (`moonlight-host-app`).
 
+use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, div, linear_color_stop, linear_gradient, point, px, rgb,
+    Animation, AnimationExt, AnyElement, App, BoxShadow, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, div, point, px, rgb,
 };
 
-// Palette ---------------------------------------------------------------
+// Tokens ---------------------------------------------------------------------
 
-pub const BG_TOP: u32 = 0x0f1724;
-pub const BG_BOTTOM: u32 = 0x07090e;
-pub const TEXT: u32 = 0xe3e8ef;
-pub const MUTED: u32 = 0x8d98a8;
-pub const DIM: u32 = 0x56606f;
-/// Steam-ish blue.
-pub const ACCENT: u32 = 0x1a9fff;
-pub const ACCENT_SOFT: u32 = 0x66c0f4;
-/// "Play" green.
-pub const GO_TOP: u32 = 0x75c822;
-pub const GO_BOTTOM: u32 = 0x4c9a14;
-pub const WARN: u32 = 0xf5b041;
-pub const DANGER: u32 = 0xf26b6b;
-pub const OK: u32 = 0x5ee07d;
+pub const FONT: &str = "Instrument Sans";
+pub const MONO: &str = "JetBrains Mono";
+
+/// Window background.
+pub const BG: u32 = 0x0d0d0f;
+/// Panels and cards.
+pub const SURFACE: u32 = 0x151517;
+/// Hover, inputs, raised controls.
+pub const SURFACE_2: u32 = 0x1c1c1f;
+/// Selected / pressed.
+pub const SURFACE_3: u32 = 0x26262a;
+pub const TEXT: u32 = 0xececef;
+pub const MUTED: u32 = 0x9d9da6;
+pub const DIM: u32 = 0x66666e;
+/// Moon amber: primary action, selection, focus. Used sparingly.
+pub const ACCENT: u32 = 0xf2b45c;
+/// Text on the accent.
+pub const ACCENT_INK: u32 = 0x1d1406;
+pub const OK: u32 = 0x4cc38a;
+pub const DANGER: u32 = 0xef6b6b;
+pub const WARN: u32 = 0xe8a33d;
+
+/// Hairlines (white at low alpha, so they work on any surface).
+pub const LINE: f32 = 0.07;
+pub const LINE_STRONG: f32 = 0.12;
+
+// Type scale (px).
+pub const T_XS: f32 = 11.;
+pub const T_SM: f32 = 12.5;
+pub const T_BASE: f32 = 13.5;
+pub const T_MD: f32 = 15.;
+pub const T_LG: f32 = 20.;
+pub const T_XL: f32 = 28.;
+
+// Radii (px).
+pub const R_SM: f32 = 6.;
+pub const R_MD: f32 = 8.;
+pub const R_LG: f32 = 12.;
 
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-/// `hex` with alpha (0..=1).
+/// `hex` at `alpha` (0..=1).
 pub fn ca(hex: u32, alpha: f32) -> Hsla {
     let mut h: Hsla = rgb(hex).into();
     h.a = alpha;
     h
 }
 
-// Effects ---------------------------------------------------------------
-
-/// The bright 1 px top edge of glass (inset).
-fn sheen() -> BoxShadow {
-    BoxShadow { color: ca(0xffffff, 0.14), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true }
+pub fn line() -> Hsla {
+    ca(0xffffff, LINE)
 }
 
-/// A soft coloured halo around an element.
-pub fn glow(color: u32, alpha: f32, radius: f32) -> Vec<BoxShadow> {
+pub fn line_strong() -> Hsla {
+    ca(0xffffff, LINE_STRONG)
+}
+
+// Setup ----------------------------------------------------------------------
+
+/// Register the bundled fonts and theme gpuikit's controls (text fields) to match.
+pub fn install(cx: &mut App) {
+    let fonts: Vec<Cow<'static, [u8]>> = vec![
+        Cow::Borrowed(include_bytes!("../../assets/fonts/InstrumentSans-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/InstrumentSans-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/InstrumentSans-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/InstrumentSans-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/JetBrainsMono-Bold.ttf")),
+    ];
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        tracing::warn!("bundled fonts: {e}");
+    }
+    let mut theme = gpuikit::theme::Theme::default();
+    theme.name = "Moonlight".into();
+    theme.fg_color = c(TEXT);
+    theme.bg_color = c(BG);
+    theme.surface_color = c(SURFACE);
+    theme.border_color = line_strong();
+    theme.accent_color = c(ACCENT);
+    theme.fg_muted_color = Some(c(MUTED));
+    theme.fg_disabled_color = Some(c(DIM));
+    theme.surface_secondary_color = Some(c(SURFACE_2));
+    theme.surface_tertiary_color = Some(c(SURFACE_3));
+    theme.border_subtle_color = Some(line());
+    theme.border_secondary_color = Some(ca(0xffffff, 0.18));
+    theme.input_bg_color = Some(c(SURFACE_2));
+    theme.input_border_color = Some(line_strong());
+    theme.input_border_hover_color = Some(ca(0xffffff, 0.2));
+    theme.input_border_focused_color = Some(c(ACCENT));
+    theme.input_text_color = Some(c(TEXT));
+    theme.input_placeholder_color = Some(c(DIM));
+    theme.input_cursor_color = Some(c(ACCENT));
+    theme.input_selection_color = Some(ca(ACCENT, 0.28));
+    theme.selection_color = Some(ca(ACCENT, 0.28));
+    theme.success_color = Some(c(OK));
+    theme.danger_color = Some(c(DANGER));
+    theme.warning_color = Some(c(WARN));
+    theme.overlay_color = Some(ca(0x000000, 0.55));
+    cx.set_global(gpuikit::theme::GlobalTheme(Arc::new(theme)));
+}
+
+// Surfaces -------------------------------------------------------------------
+
+/// A panel / card: flat surface, hairline border.
+pub fn panel() -> gpui::Div {
+    div().bg(c(SURFACE)).border_1().border_color(line()).rounded(px(R_LG))
+}
+
+/// Shadow for floating layers only (modal, toast, toolbar).
+pub fn float_shadow() -> Vec<BoxShadow> {
     vec![
-        sheen(),
-        BoxShadow { color: ca(color, alpha), offset: point(px(0.), px(0.)), blur_radius: px(radius), spread_radius: px(0.), inset: false },
-        BoxShadow { color: ca(0x000000, 0.45), offset: point(px(0.), px(8.)), blur_radius: px(24.), spread_radius: px(-6.), inset: false },
+        BoxShadow { color: ca(0x000000, 0.45), offset: point(px(0.), px(12.)), blur_radius: px(32.), spread_radius: px(-6.), inset: false },
+        BoxShadow { color: ca(0xffffff, 0.06), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
     ]
 }
 
-/// Depth shadow for floating glass (no colour).
-pub fn depth() -> Vec<BoxShadow> {
-    vec![sheen(), BoxShadow { color: ca(0x000000, 0.5), offset: point(px(0.), px(12.)), blur_radius: px(36.), spread_radius: px(-8.), inset: false }]
+/// A floating layer.
+pub fn floating() -> gpui::Div {
+    div().bg(c(SURFACE_2)).border_1().border_color(line_strong()).rounded(px(R_LG)).shadow(float_shadow())
 }
 
-/// Frosted glass panel: translucent vertical gradient, hairline border, bright top edge.
-pub fn glass() -> gpui::Div {
-    div()
-        .bg(linear_gradient(180., linear_color_stop(ca(0xffffff, 0.075), 0.), linear_color_stop(ca(0xffffff, 0.025), 1.)))
-        .border_1()
-        .border_color(ca(0xffffff, 0.09))
-        .rounded_xl()
-        .shadow(depth())
+/// Keyboard / controller focus: a crisp 2 px accent ring.
+pub fn focus_ring() -> Vec<BoxShadow> {
+    vec![BoxShadow { color: c(ACCENT), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false }]
 }
 
-/// Darker, denser glass for modals and toolbars.
-pub fn glass_strong() -> gpui::Div {
-    div()
-        .bg(linear_gradient(180., linear_color_stop(ca(0x1b2433, 0.92), 0.), linear_color_stop(ca(0x0d121b, 0.94), 1.)))
-        .border_1()
-        .border_color(ca(0xffffff, 0.10))
-        .rounded_2xl()
-        .shadow(depth())
+// Type -----------------------------------------------------------------------
+
+/// Small section label.
+pub fn eyebrow(text: impl Into<SharedString>) -> impl IntoElement {
+    div().text_size(px(T_XS)).font_weight(FontWeight::SEMIBOLD).text_color(c(DIM)).child(text.into().to_uppercase())
 }
 
-/// The window background: deep navy to near-black.
-pub fn backdrop() -> gpui::Background {
-    linear_gradient(180., linear_color_stop(ca(BG_TOP, 0.94), 0.), linear_color_stop(ca(BG_BOTTOM, 0.97), 1.))
+pub fn title(text: impl Into<SharedString>, size: f32) -> impl IntoElement {
+    div().text_size(px(size)).font_weight(FontWeight::SEMIBOLD).text_color(c(TEXT)).child(text.into())
 }
 
-// Animations ------------------------------------------------------------
+pub fn caption(text: impl Into<SharedString>) -> impl IntoElement {
+    div().text_size(px(T_SM)).text_color(c(MUTED)).child(text.into())
+}
+
+// Motion ---------------------------------------------------------------------
 
 /// Skip motion (macOS "Reduce motion", or `MOONLIGHT_REDUCE_MOTION=1`).
 pub fn reduce_motion() -> bool {
@@ -109,51 +184,80 @@ pub fn reduce_motion() -> bool {
     })
 }
 
-/// Fade + rise into place. `key` must change when the content should replay.
+/// A short fade-in. `key` must change when the content should replay.
 pub fn enter(el: impl IntoElement + 'static, key: impl Into<ElementId>, delay_ms: u64) -> AnyElement {
-    let el = div().relative().child(el);
+    let el = div().child(el);
     if reduce_motion() {
         return el.into_any_element();
     }
+    let fade = Animation::new(Duration::from_millis(180)).with_easing(gpui::ease_in_out);
     if delay_ms == 0 {
-        return el
-            .with_animation(key, Animation::new(Duration::from_millis(320)).with_easing(gpui::ease_out_quint()), |el, t| {
-                el.opacity(t).top(px((1. - t) * 14.))
-            })
-            .into_any_element();
+        return el.with_animation(key, fade, |el, t| el.opacity(t)).into_any_element();
     }
-    el.with_animations(
-        key,
-        vec![Animation::new(Duration::from_millis(delay_ms)), Animation::new(Duration::from_millis(320)).with_easing(gpui::ease_out_quint())],
-        |el, step, t| if step == 0 { el.opacity(0.) } else { el.opacity(t).top(px((1. - t) * 14.)) },
-    )
-    .into_any_element()
+    el.with_animations(key, vec![Animation::new(Duration::from_millis(delay_ms)), fade], |el, step, t| el.opacity(if step == 0 { 0. } else { t }))
+        .into_any_element()
 }
 
-/// A softly breathing status dot.
-pub fn pulse_dot(id: impl Into<ElementId>, color: u32, animated: bool) -> AnyElement {
-    let dot = div().size(px(8.)).rounded_full().bg(c(color)).shadow(glow(color, 0.8, 8.));
-    if !animated || reduce_motion() {
-        return dot.into_any_element();
+// Status ---------------------------------------------------------------------
+
+/// A status dot; `live` makes it breathe gently.
+pub fn dot(id: impl Into<ElementId>, color: u32, live: bool) -> AnyElement {
+    let d = div().size(px(6.)).rounded_full().bg(c(color));
+    if !live || reduce_motion() {
+        return d.into_any_element();
     }
-    dot.with_animation(
-        id,
-        Animation::new(Duration::from_millis(1600)).repeat().with_easing(gpui::pulsating_between(0.45, 1.0)),
-        |el, t| el.opacity(t),
-    )
-    .into_any_element()
+    d.with_animation(id, Animation::new(Duration::from_millis(1800)).repeat().with_easing(gpui::pulsating_between(0.4, 1.0)), |el, t| el.opacity(t))
+        .into_any_element()
 }
 
-// Controls --------------------------------------------------------------
+/// Dot + label.
+pub fn status(id: impl Into<ElementId>, label: impl Into<SharedString>, color: u32, live: bool) -> impl IntoElement {
+    div().flex().items_center().gap(px(6.)).text_size(px(T_SM)).text_color(c(color)).child(dot(id, color, live)).child(label.into())
+}
+
+/// A quiet tinted pill.
+pub fn badge(label: impl Into<SharedString>, color: u32) -> impl IntoElement {
+    div()
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(R_SM))
+        .text_size(px(T_XS))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(color))
+        .bg(ca(color, 0.12))
+        .child(label.into())
+}
+
+/// A key cap, e.g. `⏎`, `⌘,`, `esc`.
+pub fn kbd(key: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .px(px(5.))
+        .min_w(px(18.))
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .bg(ca(0xffffff, 0.06))
+        .border_1()
+        .border_color(line())
+        .font_family(MONO)
+        .text_size(px(10.5))
+        .text_color(c(MUTED))
+        .child(key.into())
+}
+
+// Controls -------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    /// Green call to action (Play / Stream).
-    Go,
-    /// Blue primary.
+    /// Accent fill — one per view.
     Primary,
-    /// Glass secondary.
+    /// Raised neutral.
+    Secondary,
+    /// Text only until hovered.
     Ghost,
+    /// Destructive, quiet until hovered.
     Danger,
 }
 
@@ -161,138 +265,94 @@ pub enum Tone {
 pub fn btn(id: impl Into<ElementId>, label: impl Into<SharedString>, tone: Tone) -> gpui::Stateful<gpui::Div> {
     let base = div()
         .id(id)
-        .px_4()
-        .py(px(7.))
-        .rounded_lg()
-        .text_sm()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(R_MD))
+        .text_size(px(T_BASE))
+        .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
-        .gap_2()
+        .gap(px(8.))
         .child(label.into());
     match tone {
-        Tone::Go => base
-            .text_color(c(0xffffff))
-            .bg(linear_gradient(180., linear_color_stop(c(GO_TOP), 0.), linear_color_stop(c(GO_BOTTOM), 1.)))
-            .border_1()
-            .border_color(ca(0xc8ff8a, 0.35))
-            .shadow(glow(GO_TOP, 0.35, 18.))
-            .hover(|s| s.shadow(glow(GO_TOP, 0.65, 26.))),
-        Tone::Primary => base
-            .text_color(c(0xffffff))
-            .bg(linear_gradient(180., linear_color_stop(c(0x3bb0ff), 0.), linear_color_stop(c(0x1478d4), 1.)))
-            .border_1()
-            .border_color(ca(0xa8dcff, 0.35))
-            .shadow(glow(ACCENT, 0.30, 16.))
-            .hover(|s| s.shadow(glow(ACCENT, 0.6, 24.))),
-        Tone::Ghost => base
-            .text_color(c(TEXT))
-            .bg(ca(0xffffff, 0.06))
-            .border_1()
-            .border_color(ca(0xffffff, 0.10))
-            .hover(|s| s.bg(ca(0xffffff, 0.12)).border_color(ca(0xffffff, 0.2))),
-        Tone::Danger => base
-            .text_color(c(0xffd6d6))
-            .bg(ca(DANGER, 0.14))
-            .border_1()
-            .border_color(ca(DANGER, 0.35))
-            .hover(|s| s.bg(ca(DANGER, 0.24)).shadow(glow(DANGER, 0.35, 16.))),
+        Tone::Primary => base.bg(c(ACCENT)).text_color(c(ACCENT_INK)).hover(|s| s.bg(c(0xf6c47a))),
+        Tone::Secondary => base.bg(c(SURFACE_2)).border_1().border_color(line_strong()).text_color(c(TEXT)).hover(|s| s.bg(c(SURFACE_3))),
+        Tone::Ghost => base.text_color(c(MUTED)).hover(|s| s.bg(c(SURFACE_2)).text_color(c(TEXT))),
+        Tone::Danger => base.border_1().border_color(line_strong()).text_color(c(DANGER)).hover(|s| s.bg(ca(DANGER, 0.1)).border_color(ca(DANGER, 0.4))),
     }
 }
 
-/// An iOS-style switch with a glowing track when on.
+/// A switch.
 pub fn switch(on: bool) -> impl IntoElement {
     div()
-        .w(px(38.))
-        .h(px(22.))
+        .w(px(32.))
+        .h(px(18.))
         .rounded_full()
         .p(px(2.))
         .flex()
         .when(on, |el| el.justify_end())
-        .bg(if on { c(ACCENT) } else { ca(0xffffff, 0.14) })
-        .when(on, |el| el.shadow(glow(ACCENT, 0.45, 12.)))
-        .child(div().size(px(18.)).rounded_full().bg(c(0xffffff)).shadow(depth()))
+        .bg(if on { c(ACCENT) } else { c(SURFACE_3) })
+        .border_1()
+        .border_color(if on { ca(ACCENT, 0.0) } else { line_strong() })
+        .child(div().size(px(12.)).rounded_full().bg(if on { c(ACCENT_INK) } else { c(MUTED) }))
 }
 
 /// One option of a segmented control.
 pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .px_3()
-        .py(px(6.))
-        .rounded_md()
-        .text_sm()
+        .h(px(24.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(R_SM))
+        .text_size(px(T_SM))
         .cursor_pointer()
         .map(|el| {
             if selected {
-                el.text_color(c(0xffffff))
-                    .bg(linear_gradient(180., linear_color_stop(ca(ACCENT, 0.9), 0.), linear_color_stop(ca(0x1478d4, 0.9), 1.)))
-                    .shadow(glow(ACCENT, 0.35, 12.))
+                el.bg(c(SURFACE_3)).text_color(c(TEXT)).font_weight(FontWeight::MEDIUM).border_1().border_color(line_strong())
             } else {
-                el.text_color(c(MUTED)).hover(|s| s.bg(ca(0xffffff, 0.07)).text_color(c(TEXT)))
+                el.text_color(c(MUTED)).hover(|s| s.text_color(c(TEXT)))
             }
         })
         .child(label.into())
 }
 
-/// A row of segments in a glass track.
+/// A row of segments in a recessed track.
 pub fn segmented(children: Vec<AnyElement>) -> impl IntoElement {
-    div().flex().flex_wrap().gap_1().p_1().rounded_lg().bg(ca(0x000000, 0.25)).border_1().border_color(ca(0xffffff, 0.06)).children(children)
+    div().flex().flex_wrap().gap(px(2.)).p(px(2.)).rounded(px(R_MD)).bg(c(BG)).border_1().border_color(line()).children(children)
 }
 
-/// Small uppercase section label.
-pub fn eyebrow(text: impl Into<SharedString>) -> impl IntoElement {
-    div().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(c(MUTED)).child(text.into().to_uppercase())
-}
-
-/// Keyboard / controller focus ring.
-pub fn focus_ring() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow { color: ca(ACCENT_SOFT, 0.95), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false },
-        BoxShadow { color: ca(ACCENT, 0.55), offset: point(px(0.), px(0.)), blur_radius: px(28.), spread_radius: px(2.), inset: false },
-    ]
-}
-
-/// Ambient glow blobs that drift slowly behind the content.
-pub fn ambient() -> impl IntoElement {
-    // A tiny element with a huge blur reads as a soft light, not a disc.
-    let blob = |id: &'static str, color: u32, size: f32, x: f32, y: f32, drift: f32, secs: u64| {
-        let el = div()
-            .absolute()
-            .left(px(x + size / 2.))
-            .top(px(y + size / 2.))
-            .size(px(2.))
-            .rounded_full()
-            .shadow(vec![BoxShadow { color: ca(color, 0.16), offset: point(px(0.), px(0.)), blur_radius: px(size * 0.6), spread_radius: px(size * 0.32), inset: false }]);
-        if reduce_motion() {
-            return el.into_any_element();
-        }
-        el.with_animation(id, Animation::new(Duration::from_secs(secs)).repeat().with_easing(gpui::bounce(gpui::ease_in_out)), move |el, t| {
-            el.left(px(x + size / 2. + drift * t)).top(px(y + size / 2. + drift * 0.4 * t))
-        })
-        .into_any_element()
-    };
+/// A computer drawn with two rectangles (no emoji: they ignore the palette).
+pub fn monitor_icon(size: f32, color: Hsla) -> impl IntoElement {
+    let w = size;
+    let h = size * 0.62;
     div()
-        .absolute()
-        .inset_0()
-        .overflow_hidden()
-        .child(blob("amb-1", ACCENT, 420., -120., -160., 140., 18))
-        .child(blob("amb-2", 0x7b5cff, 360., 760., 380., -160., 23))
-        .child(blob("amb-3", 0x23d5c3, 280., 380., 640., 120., 29))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(size * 0.04))
+        .child(div().w(px(w)).h(px(h)).rounded(px(size * 0.07)).border_2().border_color(color))
+        .child(div().w(px(w * 0.34)).h(px((size * 0.05).max(1.5))).rounded_full().bg(color))
 }
 
-/// Badge / pill.
-pub fn badge(label: impl Into<SharedString>, color: u32) -> impl IntoElement {
+/// Raycast-style footer: available actions with their keys.
+pub fn action_bar(items: Vec<(&'static str, &'static str)>, left: Option<AnyElement>) -> impl IntoElement {
     div()
-        .px_2()
-        .py(px(2.))
-        .rounded_md()
-        .text_xs()
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(c(0xffffff))
-        .bg(ca(color, 0.85))
-        .shadow(glow(color, 0.5, 10.))
-        .child(label.into())
+        .h(px(38.))
+        .flex_none()
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .border_t_1()
+        .border_color(line())
+        .bg(c(BG))
+        .child(div().flex().items_center().children(left))
+        .child(div().flex().items_center().gap(px(14.)).children(items.into_iter().map(|(label, key)| {
+            div().flex().items_center().gap(px(6.)).text_size(px(T_SM)).text_color(c(MUTED)).child(label).child(kbd(key))
+        })))
 }

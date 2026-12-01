@@ -173,56 +173,52 @@ impl HostApp {
     }
 }
 
-fn card(title: &'static str) -> gpui::Div {
-    glass().p_5().flex().flex_col().gap_3().child(eyebrow(title))
+/// A titled group: eyebrow above a hairline panel.
+fn group(title: &'static str, body: impl IntoElement) -> gpui::Div {
+    div().flex().flex_col().gap(px(8.)).child(div().px(px(4.)).child(eyebrow(title))).child(body)
+}
+
+/// A list row inside a panel.
+fn list_row() -> gpui::Div {
+    div().flex().items_center().justify_between().gap(px(16.)).px(px(16.)).py(px(11.)).border_t_1().border_color(line())
 }
 
 impl Render for HostApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div()
-            .id("host-root")
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .bg(backdrop())
-            .text_color(c(TEXT))
-            .font_family(".SystemUIFont")
-            .child(ambient());
+        let root = div().id("host-root").size_full().flex().flex_col().bg(ca(BG, 0.97)).text_color(c(TEXT)).text_size(px(T_BASE)).font_family(FONT);
 
-        let header = |status: (&'static str, u32, bool)| {
+        let header = |label: &'static str, color: u32, live: bool| {
             div()
-                .h(px(56.))
+                .h(px(48.))
                 .flex_none()
-                .pl(px(if cfg!(target_os = "macos") { 92. } else { 24. }))
-                .pr_6()
+                .pl(px(if cfg!(target_os = "macos") { 86. } else { 16. }))
+                .pr(px(16.))
                 .flex()
                 .items_center()
                 .justify_between()
                 .border_b_1()
-                .border_color(ca(0xffffff, 0.06))
-                .bg(ca(0x000000, 0.18))
+                .border_color(line())
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::BLACK)
-                        .text_color(c(0xffffff))
-                        .child("MOONLIGHT HOST")
-                        .child(div().h(px(2.)).w(px(28.)).mt(px(2.)).rounded_full().bg(c(ACCENT)).shadow(glow(ACCENT, 0.9, 10.))),
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(div().size(px(9.)).rounded_full().bg(c(ACCENT)))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Moonlight Host")),
                 )
-                .child(div().flex().items_center().gap_2().text_sm().child(pulse_dot("hdr-dot", status.1, status.2)).child(div().text_color(c(status.1)).child(status.0)))
+                .child(status("hdr-dot", label, color, live))
         };
 
         let (host, caps) = match &self.phase {
             Phase::Starting => {
-                return root.child(header(("Starting…", WARN, true))).child(
-                    div().flex_1().flex().flex_col().items_center().justify_center().gap_3().child(pulse_dot("start", ACCENT, true)).child("Checking video encoders…"),
-                );
+                return root
+                    .child(header("Starting", MUTED, true))
+                    .child(div().flex_1().flex().items_center().justify_center().child(status("start", "Checking video encoders…", MUTED, true)));
             }
             Phase::Failed(e) => {
-                return root.child(header(("Stopped", DANGER, false))).child(
-                    div().flex_1().flex().flex_col().items_center().justify_center().gap_3().child(div().text_lg().child("The host couldn't start")).child(div().text_sm().text_color(c(MUTED)).child(e.clone())),
-                );
+                return root
+                    .child(header("Stopped", DANGER, false))
+                    .child(div().flex_1().flex().flex_col().items_center().justify_center().gap(px(6.)).child(title("The host couldn't start", T_MD)).child(caption(e.clone())));
             }
             Phase::Running { host, caps } => (host.clone(), caps.clone()),
         };
@@ -232,27 +228,26 @@ impl Render for HostApp {
         let apps = host.apps();
         let clients = host.state.lock().unwrap().clients.clone();
         let pairing = host.pairing_request.lock().unwrap().clone();
-        let status = if live.is_some() { ("Streaming", ACCENT, true) } else { ("Ready", OK, true) };
+        let (label, color) = if live.is_some() { ("Streaming", ACCENT) } else { ("Ready", OK) };
 
-        // ---- hero: session or how to connect
+        // ---- hero: the session, or how to connect
         let hero = match (&live, &launch) {
             (Some(l), Some(session)) => {
                 let app = apps.iter().find(|a| a.id == session.app_id).map(|a| a.title.clone()).unwrap_or_default();
-                let stat = |label: &str, value: String| {
-                    div().flex().flex_col().gap_1().child(div().text_xs().text_color(c(MUTED)).child(label.to_string())).child(div().text_xl().font_weight(FontWeight::BOLD).text_color(c(0xffffff)).child(value))
+                let stat = |label: &'static str, value: String| {
+                    div().flex().flex_col().gap(px(4.)).child(div().text_size(px(T_XS)).text_color(c(DIM)).child(label)).child(div().font_family(MONO).text_size(px(T_MD)).child(value))
                 };
-                glass()
-                    .p_6()
+                panel()
+                    .p(px(20.))
                     .flex()
                     .flex_col()
-                    .gap_5()
-                    .shadow(glow(ACCENT, 0.18, 48.))
+                    .gap(px(18.))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().flex().flex_col().gap_1().child(eyebrow("Now streaming")).child(div().text_size(px(28.)).font_weight(FontWeight::BOLD).text_color(c(0xffffff)).child(app)))
+                            .child(div().flex().flex_col().gap(px(6.)).child(status("live", "Streaming", ACCENT, true)).child(title(app, T_XL)))
                             .child(btn("end-session", "End session", Tone::Danger).on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(h) = this.host() {
                                     h.end_session();
@@ -263,44 +258,36 @@ impl Render for HostApp {
                     .child(
                         div()
                             .flex()
-                            .gap_10()
+                            .gap(px(32.))
+                            .pt(px(14.))
+                            .border_t_1()
+                            .border_color(line())
                             .child(stat("Resolution", format!("{}×{}", l.width, l.height)))
                             .child(stat("Frame rate", format!("{:.0} fps", l.fps)))
                             .child(stat("Bitrate", format!("{:.1} Mbps", l.mbps)))
                             .child(stat("Encode", format!("{:.1} ms", l.encode_ms)))
                             .child(stat("Recoveries", format!("{} / {} IDR", l.recoveries, l.keyframes))),
                     )
-                    .child(div().text_xs().text_color(c(DIM)).child(l.encoder.clone()))
+                    .child(caption(l.encoder.clone()))
                     .into_any_element()
             }
-            _ => glass()
-                .p_6()
+            _ => panel()
+                .p(px(20.))
                 .flex()
-                .items_center()
-                .gap_6()
+                .flex_col()
+                .gap(px(6.))
+                .child(title(host.options.name.clone(), T_XL))
+                .child(caption("Open Moonlight on another device — this computer appears automatically on your network."))
                 .child(
                     div()
-                        .size(px(84.))
-                        .flex_none()
-                        .rounded_2xl()
+                        .pt(px(8.))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .text_size(px(40.))
-                        .bg(ca(OK, 0.14))
-                        .border_1()
-                        .border_color(ca(OK, 0.4))
-                        .shadow(glow(OK, 0.35, 30.))
-                        .child("📡"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).text_color(c(0xffffff)).child(host.options.name.clone()))
-                        .child(div().text_sm().text_color(c(MUTED)).child("Open Moonlight on another device — this computer shows up automatically on your network."))
-                        .child(div().text_sm().text_color(c(TEXT)).child(if self.addresses.is_empty() { "No network address found".to_string() } else { format!("Or add it by address: {}", self.addresses.join("  ·  ")) })),
+                        .gap(px(8.))
+                        .text_size(px(T_SM))
+                        .text_color(c(MUTED))
+                        .child("Or add it by address")
+                        .children(self.addresses.iter().map(|a| div().px(px(6.)).py(px(1.)).rounded(px(R_SM)).bg(c(SURFACE_2)).border_1().border_color(line()).font_family(MONO).text_color(c(TEXT)).child(a.clone()))),
                 )
                 .into_any_element(),
         };
@@ -308,20 +295,20 @@ impl Render for HostApp {
         // ---- pairing request
         let pairing_card = pairing.map(|device| {
             enter(
-                glass_strong()
-                    .p_6()
+                floating()
+                    .p(px(18.))
                     .flex()
                     .flex_col()
-                    .gap_4()
-                    .shadow(glow(ACCENT, 0.45, 50.))
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).text_color(c(0xffffff)).child(format!("“{device}” wants to pair")))
-                    .child(div().text_sm().text_color(c(MUTED)).child("Type the 4-digit PIN shown on that device."))
+                    .gap(px(10.))
+                    .border_color(ca(ACCENT, 0.5))
+                    .child(title(format!("“{device}” wants to pair"), T_MD))
+                    .child(caption("Type the 4-digit PIN shown on that device."))
                     .child(
                         div()
                             .flex()
-                            .gap_3()
+                            .gap(px(8.))
                             .items_center()
-                            .child(div().w(px(160.)).child(text_field(&self.pin, cx).placeholder("PIN")))
+                            .child(div().w(px(140.)).child(text_field(&self.pin, cx).placeholder("PIN")))
                             .child(btn("pair", "Pair", Tone::Primary).on_click(cx.listener(|this, _, _, cx| this.submit_pin(cx)))),
                     ),
                 "pairing",
@@ -329,20 +316,15 @@ impl Render for HostApp {
             )
         });
 
-        // ---- clients
+        // ---- paired devices
         let client_rows: Vec<_> = clients
             .iter()
             .enumerate()
             .map(|(i, cl)| {
                 let id = cl.unique_id.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(ca(0xffffff, 0.05))
-                    .child(div().flex().items_center().gap_3().child(div().text_lg().child("💻")).child(div().child(cl.name.clone())))
+                list_row()
+                    .when(i == 0, |el| el.border_t_0())
+                    .child(div().flex().items_center().gap(px(10.)).child(div().size(px(6.)).rounded_full().bg(c(OK))).child(cl.name.clone()))
                     .child(btn(("unpair", i), "Unpair", Tone::Ghost).on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(h) = this.host() {
                             h.remove_client(&id);
@@ -351,29 +333,63 @@ impl Render for HostApp {
                     })))
             })
             .collect();
-        let clients_card = card("Paired devices")
-            .when(client_rows.is_empty(), |el| el.child(div().text_sm().text_color(c(MUTED)).child("None yet. Pair from Moonlight on another device.")))
+        let clients_panel = panel()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .when(client_rows.is_empty(), |el| el.child(div().px(px(16.)).py(px(14.)).child(caption("None yet. Pair from Moonlight on another device."))))
             .children(client_rows);
+
+        // ---- this computer
+        let login_on = self.login;
+        let codecs: Vec<_> = caps
+            .encoders
+            .iter()
+            .map(|(codec, name)| list_row().child(div().text_color(c(MUTED)).child(format!("{codec:?}"))).child(div().font_family(MONO).text_size(px(T_SM)).child(name.clone())))
+            .collect();
+        let computer_panel = panel()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("login-toggle")
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .child(div().flex().flex_col().gap(px(3.)).child(div().font_weight(FontWeight::MEDIUM).child("Start at login")).child(caption("Run the host in the background when you sign in.")))
+                    .child(switch(login_on))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        match login::set(!login_on) {
+                            Ok(()) => this.login = !login_on,
+                            Err(e) => this.notice = Some(format!("Couldn't change start at login: {e}")),
+                        }
+                        cx.notify();
+                    })),
+            )
+            .children(codecs)
+            .child(list_row().child(div().text_color(c(MUTED)).child("Loss recovery")).child(div().text_size(px(T_SM)).child(if caps.rfi { "Reference invalidation" } else { "Keyframes" })));
 
         // ---- apps
         let app_rows: Vec<_> = apps
             .iter()
-            .map(|a| {
+            .enumerate()
+            .map(|(i, a)| {
                 let id = a.id;
                 let removable = a.display.is_none() && id != 881448767;
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(ca(0xffffff, 0.05))
+                list_row()
+                    .when(i == 0, |el| el.border_t_0())
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().child(a.title.clone()))
-                            .child(div().text_xs().text_color(c(DIM)).child(a.command.clone().unwrap_or_else(|| "Streams the desktop".into()))),
+                            .gap(px(2.))
+                            .child(div().font_weight(FontWeight::MEDIUM).child(a.title.clone()))
+                            .child(div().text_size(px(T_SM)).text_color(c(DIM)).font_family(MONO).truncate().child(a.command.clone().unwrap_or_else(|| "desktop".into()))),
                     )
                     .when(removable, |el| {
                         el.child(btn(("rm-app", id as usize), "Remove", Tone::Ghost).on_click(cx.listener(move |this, _, _, cx| {
@@ -385,58 +401,42 @@ impl Render for HostApp {
                     })
             })
             .collect();
-        let apps_card = card("Apps").children(app_rows).child(
+        let apps_panel = panel().overflow_hidden().flex().flex_col().children(app_rows).child(
             div()
-                .pt_2()
+                .px(px(12.))
+                .py(px(10.))
+                .border_t_1()
+                .border_color(line())
+                .bg(c(BG))
                 .flex()
-                .gap_2()
+                .gap(px(8.))
                 .items_center()
-                .child(div().w(px(180.)).child(text_field(&self.app_title, cx).placeholder("Name (e.g. Steam)")))
-                .child(div().flex_1().child(text_field(&self.app_command, cx).placeholder("Command to run (optional)").full_width(true)))
-                .child(btn("add-app", "Add", Tone::Primary).on_click(cx.listener(|this, _, _, cx| this.add_app(cx)))),
+                .child(div().w(px(160.)).child(text_field(&self.app_title, cx).placeholder("Name")))
+                .child(div().flex_1().child(text_field(&self.app_command, cx).placeholder("Command (optional)").full_width(true)))
+                .child(btn("add-app", "Add app", Tone::Secondary).on_click(cx.listener(|this, _, _, cx| this.add_app(cx)))),
         );
 
-        // ---- settings / capabilities
-        let codecs = caps.encoders.iter().map(|(codec, name)| format!("{codec:?} · {name}")).collect::<Vec<_>>().join("\n");
-        let login_on = self.login;
-        let settings_card = card("This computer")
-            .child(
-                div()
-                    .id("login-toggle")
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().flex().flex_col().child("Start at login").child(div().text_xs().text_color(c(MUTED)).child("Run the host in the background when you sign in.")))
-                    .child(switch(login_on))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        match login::set(!login_on) {
-                            Ok(()) => this.login = !login_on,
-                            Err(e) => this.notice = Some(format!("Couldn't change start at login: {e}")),
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(div().pt_2().text_xs().text_color(c(MUTED)).child("Encoders"))
-            .child(div().text_sm().child(codecs))
-            .child(div().text_xs().text_color(c(MUTED)).child(if caps.rfi { "Loss recovery: reference frame invalidation (no keyframe spikes)" } else { "Loss recovery: keyframes" }));
-
-        root.child(header(status)).child(
+        root.child(header(label, color, live.is_some())).child(
             div()
                 .id("host-scroll")
                 .flex_1()
                 .overflow_y_scroll()
-                .px_8()
-                .pt_6()
-                .pb_10()
+                .px(px(24.))
+                .py(px(20.))
                 .flex()
                 .flex_col()
-                .gap_5()
+                .gap(px(22.))
                 .children(pairing_card)
                 .child(enter(hero, "hero", 0))
-                .when_some(self.notice.clone(), |el, n| el.child(div().text_sm().text_color(c(ACCENT_SOFT)).child(n)))
-                .child(div().flex().gap_5().child(div().flex_1().child(enter(clients_card, "clients", 60))).child(div().flex_1().child(enter(settings_card, "settings", 110))))
-                .child(enter(apps_card, "apps", 160)),
+                .when_some(self.notice.clone(), |el, n| el.child(caption(n)))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(16.))
+                        .child(div().flex_1().child(enter(group("Paired devices", clients_panel), "clients", 30)))
+                        .child(div().flex_1().child(enter(group("This computer", computer_panel), "computer", 60))),
+                )
+                .child(enter(group("Apps", apps_panel), "apps", 90)),
         )
     }
 }
@@ -446,6 +446,7 @@ fn main() {
     let hidden = std::env::args().any(|a| a == "--hidden");
     Application::with_platform(gpui_platform::current_platform(false)).with_assets(gpuikit::assets()).run(move |cx: &mut App| {
         gpuikit::init(cx);
+        style::install(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus([gpui::Menu::new("Moonlight Host").items([gpui::MenuItem::action("Quit Moonlight Host", Quit)])]);
