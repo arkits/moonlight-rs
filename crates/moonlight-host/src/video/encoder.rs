@@ -114,6 +114,13 @@ pub fn open_for(cfg: EncoderConfig, first: &Frame) -> anyhow::Result<Box<dyn Vid
             Err(e) => tracing::warn!("VideoToolbox encoder: {e:#}; using FFmpeg"),
         }
     }
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if std::env::var_os("MOONLIGHT_HOST_FFMPEG_ENCODER").is_none() {
+        match super::nvenc::NvEncoder::open(cfg, first) {
+            Ok(e) => return Ok(Box::new(e)),
+            Err(e) => tracing::debug!("direct NVENC unavailable: {e:#}"),
+        }
+    }
     let hw = match first {
         Frame::Av(f) => HwInput::from_frame(f),
         #[cfg(target_os = "macos")]

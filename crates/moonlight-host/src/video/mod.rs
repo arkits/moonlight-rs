@@ -3,6 +3,8 @@
 pub mod capture;
 pub mod encoder;
 pub mod packetizer;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub mod nvenc;
 #[cfg(target_os = "macos")]
 pub mod sck;
 #[cfg(target_os = "macos")]

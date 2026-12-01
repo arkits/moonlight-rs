@@ -1,8 +1,10 @@
 //! "Start at login" for the host app, per platform:
 //! a LaunchAgent (macOS), the `HKCU\…\Run` key (Windows), an XDG autostart entry (Linux).
 
+#[cfg(not(target_os = "windows"))]
 use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
 const LABEL: &str = "com.moonlight-rs.host";
 
 fn exe() -> Option<String> {

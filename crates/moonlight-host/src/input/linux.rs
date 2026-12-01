@@ -78,6 +78,9 @@ impl LinuxInjector {
                     let mut syms = [sym, sym];
                     (self.xlib.XChangeKeyboardMapping)(d, code as c_int, 2, syms.as_mut_ptr(), 1);
                     (self.xlib.XSync)(d, 0);
+                    // Let clients process the MappingNotify before the key arrives
+                    // (as xdotool does); otherwise they may still see the old map.
+                    std::thread::sleep(std::time::Duration::from_millis(30));
                     self.remapped.push((sym, code));
                     code
                 }

@@ -81,6 +81,10 @@ pub async fn serve(host: Arc<Host>) -> anyhow::Result<()> {
 
 /// Can the encoder recover from loss without a keyframe? (VideoToolbox LTR on macOS.)
 pub fn rfi_supported() -> bool {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if video::nvenc::probe_rfi() {
+        return true;
+    }
     #[cfg(target_os = "macos")]
     {
         use crate::video::encoder::{Colorimetry, EncoderConfig, VideoEncoder};
