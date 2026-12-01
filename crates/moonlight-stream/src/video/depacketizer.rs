@@ -80,6 +80,10 @@ impl Depacketizer {
         let mut data = Vec::with_capacity(frame.packets.iter().map(Vec::len).sum());
         let mut host_latency = None;
         let mut header_type = 0u8;
+        let mut last_payload_len = 0usize;
+        let mut header_len = 0usize;
+        let av1 = is_av1(self.format);
+        let n_packets = frame.packets.len();
         for (i, pkt) in frame.packets.iter().enumerate() {
             let Some(info) = PacketInfo::parse(pkt) else {
                 return self.drop_frame();
@@ -105,14 +109,27 @@ impl Depacketizer {
                 if self.version.is_sunshine() {
                     host_latency = Some(u16::from_le_bytes([payload[1], payload[2]]));
                 }
-                let hl = self.frame_header_len(payload[0]).min(payload.len());
-                payload = &payload[hl..];
+                last_payload_len = u16::from_le_bytes([payload[4], payload[5]]) as usize;
+                header_len = self.frame_header_len(payload[0]).min(payload.len());
+                payload = &payload[header_len..];
+            }
+            if av1 && i == n_packets - 1 {
+                // AV1 can't tolerate trailing padding; the frame header says how much is real.
+                // The length counts the frame header only when this packet also carried it.
+                let hdr = if n_packets == 1 { header_len } else { 0 };
+                let real = last_payload_len.saturating_sub(hdr);
+                if last_payload_len <= hdr || real > payload.len() {
+                    return self.drop_frame();
+                }
+                payload = &payload[..real];
             }
             data.extend_from_slice(payload);
         }
-        // Remove FEC/packet padding after the final NAL.
-        while data.last() == Some(&0) {
-            data.pop();
+        if !av1 {
+            // Remove FEC/packet padding after the final NAL (NALs never end in 0x00).
+            while data.last() == Some(&0) {
+                data.pop();
+            }
         }
 
         let is_idr = header_type == 2 || contains_parameter_sets(&data, self.format);
@@ -179,7 +196,14 @@ pub fn is_hevc(format: VideoFormats) -> bool {
     )
 }
 
+pub fn is_av1(format: VideoFormats) -> bool {
+    format.intersects(VideoFormats::AV1_MAIN8 | VideoFormats::AV1_MAIN10 | VideoFormats::AV1_HIGH8_444 | VideoFormats::AV1_HIGH10_444)
+}
+
 fn contains_parameter_sets(data: &[u8], format: VideoFormats) -> bool {
+    if is_av1(format) {
+        return crate::video::av1::obus(data).any(|o| o.obu_type == crate::video::av1::OBU_SEQUENCE_HEADER);
+    }
     let hevc = is_hevc(format);
     nal_units(data).take(4).any(|nal| {
         if hevc {
@@ -193,6 +217,36 @@ fn contains_parameter_sets(data: &[u8], format: VideoFormats) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::video::queue::{FLAG_CONTAINS_PIC_DATA, FLAG_EOF};
+
+    fn packet(spi: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+        let mut p = vec![0u8; 16 + NV_HEADER_LEN];
+        p[0] = 0x90;
+        p[16..20].copy_from_slice(&(spi << 8).to_le_bytes());
+        p[24] = flags;
+        p.extend_from_slice(payload);
+        p
+    }
+
+    #[test]
+    fn av1_trims_last_packet_padding() {
+        let ver = AppVersion::parse("7.1.431.-1");
+        let mut d = Depacketizer::new(VideoFormats::AV1_MAIN8, ver);
+        // 8-byte frame header: 0x01, latency, type=2 (IDR), last payload len = 3 (LE16)
+        let mut first = vec![0x01, 0, 0, 2, 3, 0, 0, 0];
+        first.extend_from_slice(&[0xAA; 16]);
+        let mut last = vec![0xBB, 0xBB, 0xBB];
+        last.extend_from_slice(&[0; 13]); // FEC padding
+        let frame = CompletedFrame {
+            frame_index: 1,
+            rtp_timestamp: 0,
+            first_packet_time: Instant::now(),
+            packets: vec![packet(0, FLAG_SOF | FLAG_CONTAINS_PIC_DATA, &first), packet(1, FLAG_EOF | FLAG_CONTAINS_PIC_DATA, &last)],
+        };
+        let DepacketizeResult::Frame(au) = d.process(&frame, false) else { panic!("frame dropped") };
+        assert_eq!(au.data.len(), 16 + 3);
+        assert!(au.is_idr);
+    }
 
     #[test]
     fn splits_nals() {

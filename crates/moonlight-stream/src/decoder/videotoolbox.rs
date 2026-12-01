@@ -18,7 +18,8 @@ use core_foundation::string::{CFString, CFStringRef};
 use moonlight_common::stream_config::VideoFormats;
 
 use super::{DecodedFrame, FrameSink, PixelBuffer};
-use crate::video::depacketizer::{is_hevc, nal_units};
+use crate::video::av1;
+use crate::video::depacketizer::{is_av1, is_hevc, nal_units};
 use crate::video::{AccessUnit, VideoDecoder};
 use crate::{Error, Result};
 
@@ -75,6 +76,15 @@ unsafe extern "C" {
         extensions: CFDictionaryRef,
         out: *mut CMFormatDescriptionRef,
     ) -> OSStatus;
+    fn CMVideoFormatDescriptionCreate(
+        allocator: CFAllocatorRef,
+        codec_type: u32,
+        width: i32,
+        height: i32,
+        extensions: CFDictionaryRef,
+        out: *mut CMFormatDescriptionRef,
+    ) -> OSStatus;
+    static kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: CFStringRef;
     fn CMBlockBufferCreateWithMemoryBlock(
         structure_allocator: CFAllocatorRef,
         memory_block: *mut c_void,
@@ -190,6 +200,7 @@ extern "C" fn on_decoded(
 pub fn supported_formats() -> VideoFormats {
     const AVC1: u32 = u32::from_be_bytes(*b"avc1");
     const HVC1: u32 = u32::from_be_bytes(*b"hvc1");
+    const AV01: u32 = u32::from_be_bytes(*b"av01");
     let mut f = VideoFormats::empty();
     if unsafe { VTIsHardwareDecodeSupported(AVC1) } != 0 {
         f |= VideoFormats::H264;
@@ -197,14 +208,24 @@ pub fn supported_formats() -> VideoFormats {
     if unsafe { VTIsHardwareDecodeSupported(HVC1) } != 0 {
         f |= VideoFormats::H265;
     }
+    if unsafe { VTIsHardwareDecodeSupported(AV01) } != 0 {
+        f |= VideoFormats::AV1_MAIN8;
+    }
     // Software H.264 always works.
     f | VideoFormats::H264
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Codec {
+    H264,
+    Hevc,
+    Av1,
 }
 
 pub struct VideoToolboxDecoder {
     sink: Arc<FrameSink>,
     ctx: Box<CallbackCtx>,
-    hevc: bool,
+    codec: Codec,
     session: VTDecompressionSessionRef,
     format: CMFormatDescriptionRef,
     param_sets: Vec<Vec<u8>>,
@@ -219,7 +240,7 @@ impl VideoToolboxDecoder {
         Self {
             ctx: Box::new(CallbackCtx { sink: sink.clone() }),
             sink,
-            hevc: false,
+            codec: Codec::H264,
             session: std::ptr::null_mut(),
             format: std::ptr::null_mut(),
             param_sets: Vec::new(),
@@ -251,7 +272,28 @@ impl VideoToolboxDecoder {
         let sizes: Vec<usize> = self.param_sets.iter().map(Vec::len).collect();
         let mut format = std::ptr::null_mut();
         let status = unsafe {
-            if self.hevc {
+            if self.codec == Codec::Av1 {
+                let obu = &self.param_sets[0];
+                let seq = av1::obus(obu)
+                    .next()
+                    .and_then(|o| av1::parse_sequence_header(o.payload))
+                    .ok_or_else(|| Error::Decoder("unparseable AV1 sequence header".into()))?;
+                let config = core_foundation::data::CFData::from_buffer(&av1::av1c(&seq, obu));
+                let atoms: CFDictionary<CFString, CFType> =
+                    CFDictionary::from_CFType_pairs(&[(CFString::new("av1C"), config.as_CFType())]);
+                let ext: CFDictionary<CFString, CFType> = CFDictionary::from_CFType_pairs(&[(
+                    CFString::wrap_under_get_rule(kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms),
+                    atoms.as_CFType(),
+                )]);
+                CMVideoFormatDescriptionCreate(
+                    std::ptr::null(),
+                    u32::from_be_bytes(*b"av01"),
+                    seq.max_width as i32,
+                    seq.max_height as i32,
+                    ext.as_concrete_TypeRef() as CFDictionaryRef,
+                    &mut format,
+                )
+            } else if self.codec == Codec::Hevc {
                 CMVideoFormatDescriptionCreateFromHEVCParameterSets(
                     std::ptr::null(),
                     ptrs.len(),
@@ -331,31 +373,37 @@ impl VideoToolboxDecoder {
             );
         }
         self.session = session;
-        tracing::info!(hevc = self.hevc, "VideoToolbox session created");
+        tracing::info!(codec = ?self.codec, "VideoToolbox session created");
         Ok(())
     }
 
     fn decode_inner(&mut self, au: &AccessUnit) -> Result<()> {
-        // Split NALs: parameter sets configure the session, the rest becomes one AVCC sample.
+        // Parameter sets configure the session; everything else becomes one sample.
         let mut new_params: Vec<Vec<u8>> = Vec::new();
         self.avcc.clear();
-        for nal in nal_units(&au.data) {
-            let is_param = if self.hevc {
-                matches!((nal[0] >> 1) & 0x3F, 32..=34)
-            } else {
-                matches!(nal[0] & 0x1F, 7 | 8)
-            };
-            let is_aud = if self.hevc {
-                (nal[0] >> 1) & 0x3F == 35
-            } else {
-                nal[0] & 0x1F == 9
-            };
-            if is_param {
-                new_params.push(nal.to_vec());
-            } else if !is_aud {
-                self.avcc
-                    .extend_from_slice(&(nal.len() as u32).to_be_bytes());
-                self.avcc.extend_from_slice(nal);
+        if self.codec == Codec::Av1 {
+            for obu in av1::obus(&au.data) {
+                match obu.obu_type {
+                    av1::OBU_TEMPORAL_DELIMITER | av1::OBU_PADDING => {}
+                    t => {
+                        if t == av1::OBU_SEQUENCE_HEADER {
+                            new_params = vec![obu.raw.to_vec()];
+                        }
+                        self.avcc.extend_from_slice(obu.raw);
+                    }
+                }
+            }
+        } else {
+            let hevc = self.codec == Codec::Hevc;
+            for nal in nal_units(&au.data) {
+                let is_param = if hevc { matches!((nal[0] >> 1) & 0x3F, 32..=34) } else { matches!(nal[0] & 0x1F, 7 | 8) };
+                let is_aud = if hevc { (nal[0] >> 1) & 0x3F == 35 } else { nal[0] & 0x1F == 9 };
+                if is_param {
+                    new_params.push(nal.to_vec());
+                } else if !is_aud {
+                    self.avcc.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+                    self.avcc.extend_from_slice(nal);
+                }
             }
         }
         if !new_params.is_empty() && new_params != self.param_sets {
@@ -457,17 +505,13 @@ impl VideoToolboxDecoder {
 
 impl VideoDecoder for VideoToolboxDecoder {
     fn setup(&mut self, format: VideoFormats, width: u32, height: u32, fps: u32) -> Result<()> {
-        if format.intersects(
-            VideoFormats::AV1_MAIN8
-                | VideoFormats::AV1_MAIN10
-                | VideoFormats::AV1_HIGH8_444
-                | VideoFormats::AV1_HIGH10_444,
-        ) {
-            return Err(Error::Unsupported(
-                "AV1 is not supported by this decoder".into(),
-            ));
-        }
-        self.hevc = is_hevc(format);
+        self.codec = if is_av1(format) {
+            Codec::Av1
+        } else if is_hevc(format) {
+            Codec::Hevc
+        } else {
+            Codec::H264
+        };
         tracing::info!(?format, width, height, fps, "video decoder setup");
         Ok(())
     }
@@ -503,5 +547,22 @@ impl PixelBuffer {
                 self.0 as core_video::pixel_buffer::CVPixelBufferRef,
             )
         }
+    }
+}
+
+impl PixelBuffer {
+    /// Grayscale (luma plane) snapshot as a binary PGM image — for debugging and tests.
+    pub fn luma_pgm(&self) -> Vec<u8> {
+        let pb = self.to_cv_pixel_buffer();
+        pb.lock_base_address(1); // kCVPixelBufferLock_ReadOnly
+        let (w, h, stride) = (pb.get_width_of_plane(0), pb.get_height_of_plane(0), pb.get_bytes_per_row_of_plane(0));
+        let base = unsafe { pb.get_base_address_of_plane(0) } as *const u8;
+        let mut out = format!("P5\n{w} {h}\n255\n").into_bytes();
+        for y in 0..h {
+            let row = unsafe { std::slice::from_raw_parts(base.add(y * stride), w) };
+            out.extend_from_slice(row);
+        }
+        pb.unlock_base_address(1);
+        out
     }
 }

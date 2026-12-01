@@ -84,7 +84,7 @@ impl MoonlightApp {
                 .into_any_element()
             })
             .collect();
-        let codecs = [(VideoFormats::H264, "H.264"), (VideoFormats::H265, "HEVC")]
+        let codecs = [(VideoFormats::H264, "H.264"), (VideoFormats::H265, "HEVC"), (VideoFormats::AV1_MAIN8, "AV1")]
             .into_iter()
             .map(|(flag, label)| {
                 chip(

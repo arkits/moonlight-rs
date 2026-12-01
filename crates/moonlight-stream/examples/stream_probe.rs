@@ -52,7 +52,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         height: 1080,
         fps: 60,
         bitrate_kbps: 20_000,
-        video_formats: VideoFormats::H264 | VideoFormats::H265,
+        video_formats: match std::env::var("CODEC").as_deref() {
+            Ok("av1") => VideoFormats::AV1_MAIN8,
+            Ok("h264") => VideoFormats::H264,
+            _ => VideoFormats::H264 | VideoFormats::H265,
+        },
         ..StreamConfig::default()
     };
     let verb = if info.current_game == app.id {
@@ -85,22 +89,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let start = std::time::Instant::now();
     let mut last_size = (0, 0);
+    // DUMP_DIR=… : move the host mouse to two known spots and save a luma snapshot after each,
+    // proving the input → host → video path end to end.
+    let dump_dir = std::env::var("DUMP_DIR").ok();
+    let mut dumped = 0;
     while start.elapsed() < Duration::from_secs(secs) {
         if let Ok(ev) = session.events.recv_timeout(Duration::from_millis(100)) {
             println!("event: {ev:?}");
         }
+        let t = start.elapsed().as_millis();
+        if dump_dir.is_some() {
+            for (i, (x, y)) in [(300i16, 250i16), (1600i16, 800i16)].into_iter().enumerate() {
+                let at = 3000 + i as u128 * 2000;
+                if t >= at && t < at + 1000 {
+                    session.input.mouse_position(x, y, 1920, 1080);
+                }
+            }
+        } else {
+            // Wiggle the mouse to prove input works.
+            session.input.mouse_move(if (t / 500).is_multiple_of(2) { 5 } else { -5 }, 0);
+        }
         if let Some(f) = sink.take() {
             last_size = (f.width, f.height);
+            if let Some(dir) = &dump_dir {
+                let at = 3000 + dumped as u128 * 2000 + 1500;
+                if dumped < 2 && t >= at {
+                    let path = format!("{dir}/frame{dumped}.pgm");
+                    std::fs::write(&path, f.pixel_buffer.luma_pgm())?;
+                    println!("wrote {path}");
+                    dumped += 1;
+                }
+            }
         }
-        // Wiggle the mouse to prove input works.
-        session.input.mouse_move(
-            if (start.elapsed().as_millis() / 500).is_multiple_of(2) {
-                5
-            } else {
-                -5
-            },
-            0,
-        );
     }
     use std::sync::atomic::Ordering::Relaxed;
     let s = &session.stats;

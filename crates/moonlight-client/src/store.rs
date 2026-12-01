@@ -56,7 +56,7 @@ impl Default for Settings {
             fps: 60,
             bitrate_kbps: None,
             audio: AudioConfig::Stereo,
-            video_formats: VideoFormats::H264 | VideoFormats::H265,
+            video_formats: VideoFormats::H264 | VideoFormats::H265 | VideoFormats::AV1_MAIN8,
             hdr: false,
             local_audio: false,
             optimize_game_settings: true,

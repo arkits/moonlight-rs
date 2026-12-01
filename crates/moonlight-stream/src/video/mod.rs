@@ -6,6 +6,7 @@
 //! - `ml-video-dec`: feeds the platform decoder, so a slow decode never stalls
 //!   the socket (which would overflow the kernel buffer and lose packets).
 
+pub mod av1;
 pub mod depacketizer;
 pub mod queue;
 
@@ -261,10 +262,19 @@ fn decode_loop(
     stop: Arc<AtomicBool>,
     stats: Arc<VideoStats>,
 ) {
+    // Debug aid: MOONLIGHT_DUMP_AU=<dir> writes the first 10 access units to disk.
+    let dump_dir = std::env::var("MOONLIGHT_DUMP_AU").ok();
+    let mut dumped = 0;
     while !stop.load(Ordering::Relaxed) {
         let Ok(au) = rx.recv_timeout(Duration::from_millis(100)) else {
             continue;
         };
+        if let Some(dir) = &dump_dir
+            && dumped < 10
+        {
+            let _ = std::fs::write(format!("{dir}/au{dumped}.bin"), &au.data);
+            dumped += 1;
+        }
         let ok = decoder.decode(&au);
         if ok {
             stats.frames_decoded.fetch_add(1, Ordering::Relaxed);
