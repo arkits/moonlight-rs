@@ -65,7 +65,13 @@ machines are sans-IO and tested end-to-end against each other, including the wro
    box-art disk cache, ENet RTT in the stats overlay
 6. ✅ Reference frame invalidation (recover from loss without an IDR), SDL3 gamepads with
    rumble, FFmpeg decoder for Windows/Linux (D3D11VA/VAAPI with software fallback)
-7. Next: HDR/10-bit (P010 render path), zero-copy rendering on Windows/Linux (needs gpui
-   external-texture support), relative mouse on Windows/Linux, Windows CI build
-8. `moonlight-host`: Sunshine-compatible server (capture, encode, the server side of pairing,
-   RTSP and FEC — `fec::encode` and `ServerPairing` already exist)
+7. ✅ Zero-copy rendering on Windows (D3D11 textures) and GPU NV12 on Linux via patched gpui;
+   captured (relative) mouse on Windows and X11; Windows cross-check in Docker
+8. ✅ `moonlight-host`: Sunshine-compatible server — NvHTTP + server-side pairing, encrypted RTSP,
+   ENet control, capture (AVFoundation / x11grab / gdigrab or a test pattern) → FFmpeg encode
+   (NVENC/AMF/QSV/VideoToolbox → x264/x265/SVT-AV1) → Sunshine-layout packetizer with RS FEC,
+   Opus CBR with 4+2 FEC and optional AES-CBC, input injection (CoreGraphics, SendInput, XTest,
+   uinput gamepads), mDNS. Verified with this repo's client and moonlight-qt.
+9. Next: HDR/10-bit (P010 render + Main10 encode), reference frame invalidation in the host
+   (NVENC/AMF), zero-copy capture (ScreenCaptureKit, DXGI duplication, KMS/PipeWire) feeding
+   hardware encoders without a CPU colour conversion, virtual gamepads on Windows (ViGEmBus)

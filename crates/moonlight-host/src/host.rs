@@ -1,0 +1,144 @@
+//! Shared host runtime state.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use moonlight_common::Identity;
+use moonlight_common::identity::PeerCert;
+use moonlight_common::pairing::ServerPairing;
+
+use crate::state::{HostState, PairedClient};
+
+/// Options from the command line.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub name: String,
+    /// `test` (synthetic pattern) or `screen`.
+    pub capture: String,
+    /// Capture device/display override (AVFoundation name, X11 display, `desktop`).
+    pub display: Option<String>,
+    /// `default`, `silence`, `tone`, or a substring of an audio device name.
+    pub audio: String,
+    /// Fixed pairing PIN (automation); otherwise prompt on stdin / `GET /pin?pin=`.
+    pub pin: Option<String>,
+}
+
+/// What the client asked for at `/launch`.
+#[derive(Debug, Clone)]
+pub struct LaunchSession {
+    pub app_id: u32,
+    pub rikey: [u8; 16],
+    pub rikeyid: i32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub surround_info: u32,
+    pub encrypted_rtsp: bool,
+    /// 16 ASCII chars the client echoes in UDP pings (`X-SS-Ping-Payload`).
+    pub ping_payload: [u8; 16],
+    pub connect_data: u32,
+    pub client_unique_id: String,
+}
+
+pub struct Host {
+    pub identity: &'static Identity,
+    pub state: Mutex<HostState>,
+    pub state_path: PathBuf,
+    pub options: Options,
+    /// Codecs we can encode (`ServerCodecModeSupport` bits).
+    pub codec_support: u32,
+    /// In-flight pairing handshakes, by client uniqueid.
+    pub pairing: Mutex<HashMap<String, ServerPairing<'static>>>,
+    /// PINs entered by the operator (stdin / `/pin`).
+    pub pin_tx: tokio::sync::watch::Sender<Option<String>>,
+    pub launch: Mutex<Option<LaunchSession>>,
+    /// Parameters from the client's RTSP ANNOUNCE, used by PLAY.
+    pub announced: Mutex<Option<crate::stream::StreamParams>>,
+    /// The running stream, if any.
+    pub stream: Mutex<Option<crate::stream::StreamHandle>>,
+    /// Process started for the launched app (killed when the session ends).
+    pub app_process: Mutex<Option<std::process::Child>>,
+}
+
+impl Host {
+    pub fn new(state: HostState, state_path: PathBuf, options: Options, codec_support: u32) -> anyhow::Result<Arc<Self>> {
+        let identity: &'static Identity = Box::leak(Box::new(Identity::from_stored(state.identity.clone())?));
+        let (pin_tx, _) = tokio::sync::watch::channel(None);
+        Ok(Arc::new(Self {
+            identity,
+            state: Mutex::new(state),
+            state_path,
+            options,
+            codec_support,
+            pairing: Mutex::new(HashMap::new()),
+            pin_tx,
+            launch: Mutex::new(None),
+            announced: Mutex::new(None),
+            stream: Mutex::new(None),
+            app_process: Mutex::new(None),
+        }))
+    }
+
+    pub fn uuid(&self) -> String {
+        self.state.lock().unwrap().uuid.clone()
+    }
+
+    /// Is this TLS client certificate (DER) one we paired with?
+    pub fn is_paired(&self, cert_der: &[u8]) -> bool {
+        self.state.lock().unwrap().clients.iter().any(|c| PeerCert::from_pem(&c.cert_pem).is_ok_and(|p| p.der == cert_der))
+    }
+
+    pub fn add_client(&self, client: PairedClient) {
+        let mut s = self.state.lock().unwrap();
+        s.clients.retain(|c| c.cert_pem != client.cert_pem);
+        s.clients.push(client);
+        if let Err(e) = s.save(&self.state_path) {
+            tracing::error!("saving host state: {e}");
+        }
+    }
+
+    pub fn remove_client(&self, unique_id: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.clients.retain(|c| c.unique_id != unique_id);
+        let _ = s.save(&self.state_path);
+    }
+
+    /// App id currently streaming (0 = none).
+    pub fn current_app(&self) -> u32 {
+        self.launch.lock().unwrap().as_ref().map(|l| l.app_id).unwrap_or(0)
+    }
+
+    /// Stop the stream (if any), quit the app and forget the launch.
+    pub fn end_session(&self) {
+        self.stop_stream();
+        self.launch.lock().unwrap().take();
+        self.announced.lock().unwrap().take();
+        if let Some(mut child) = self.app_process.lock().unwrap().take() {
+            tracing::info!(pid = child.id(), "stopping app");
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Stop the stream threads (the app keeps running; the client may resume).
+    pub fn stop_stream(&self) {
+        let stream = self.stream.lock().unwrap().take();
+        if let Some(stream) = stream {
+            stream.stop();
+        }
+    }
+
+    /// Start the app's command, if it has one.
+    pub fn start_app(&self, app_id: u32) -> anyhow::Result<()> {
+        let command = self.state.lock().unwrap().apps.iter().find(|a| a.id == app_id).and_then(|a| a.command.clone());
+        let Some(command) = command else { return Ok(()) };
+        #[cfg(windows)]
+        let child = std::process::Command::new("cmd").args(["/C", &command]).spawn()?;
+        #[cfg(not(windows))]
+        let child = std::process::Command::new("sh").args(["-c", &command]).spawn()?;
+        tracing::info!(pid = child.id(), %command, "started app");
+        *self.app_process.lock().unwrap() = Some(child);
+        Ok(())
+    }
+}

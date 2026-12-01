@@ -1,0 +1,331 @@
+//! Linux input injection: keyboard and mouse through XTest (X11 / XWayland),
+//! gamepads as virtual Xbox 360 pads through `/dev/uinput`.
+
+use std::collections::HashMap;
+use std::ffi::c_int;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+
+use x11_dl::{xlib, xtest};
+
+use super::{GamepadState, InputEvent, Injector};
+
+pub struct LinuxInjector {
+    xlib: xlib::Xlib,
+    xtest: xtest::Xf86vmode,
+    display: *mut xlib::Display,
+    scroll: i32,
+    hscroll: i32,
+    pads: HashMap<u8, Option<Gamepad>>,
+}
+
+unsafe impl Send for LinuxInjector {}
+
+impl LinuxInjector {
+    pub fn new() -> anyhow::Result<Self> {
+        let xlib = xlib::Xlib::open().map_err(|e| anyhow::anyhow!("libX11: {e}"))?;
+        let xtest = xtest::Xf86vmode::open().map_err(|e| anyhow::anyhow!("libXtst: {e}"))?;
+        let display = unsafe { (xlib.XOpenDisplay)(std::ptr::null()) };
+        if display.is_null() {
+            anyhow::bail!("cannot open X display (is DISPLAY set?)");
+        }
+        Ok(Self { xlib, xtest, display, scroll: 0, hscroll: 0, pads: HashMap::new() })
+    }
+
+    fn click(&self, button: u32) {
+        unsafe {
+            (self.xtest.XTestFakeButtonEvent)(self.display, button, 1, 0);
+            (self.xtest.XTestFakeButtonEvent)(self.display, button, 0, 0);
+        }
+    }
+
+    fn pointer(&self) -> (c_int, c_int) {
+        let (mut root, mut child) = (0, 0);
+        let (mut rx, mut ry, mut wx, mut wy, mut mask) = (0, 0, 0, 0, 0);
+        unsafe {
+            let screen = (self.xlib.XDefaultScreen)(self.display);
+            let root_win = (self.xlib.XRootWindow)(self.display, screen);
+            (self.xlib.XQueryPointer)(self.display, root_win, &mut root, &mut child, &mut rx, &mut ry, &mut wx, &mut wy, &mut mask);
+        }
+        (rx, ry)
+    }
+
+    fn screen_size(&self) -> (u32, u32) {
+        unsafe {
+            let screen = (self.xlib.XDefaultScreen)(self.display);
+            ((self.xlib.XDisplayWidth)(self.display, screen) as u32, (self.xlib.XDisplayHeight)(self.display, screen) as u32)
+        }
+    }
+}
+
+impl Drop for LinuxInjector {
+    fn drop(&mut self) {
+        unsafe { (self.xlib.XCloseDisplay)(self.display) };
+    }
+}
+
+impl Injector for LinuxInjector {
+    fn inject(&mut self, ev: &InputEvent, _screen: (u32, u32)) {
+        let d = self.display;
+        match *ev {
+            InputEvent::Key { vk, down, .. } => {
+                let Some(sym) = vk_to_keysym(vk) else {
+                    return tracing::debug!(vk, "unmapped key");
+                };
+                unsafe {
+                    let code = (self.xlib.XKeysymToKeycode)(d, sym as xlib::KeySym);
+                    if code != 0 {
+                        (self.xtest.XTestFakeKeyEvent)(d, code as u32, down as c_int, 0);
+                    }
+                }
+            }
+            InputEvent::Text(_) => tracing::debug!("text input is not supported on X11 hosts yet"),
+            InputEvent::MouseMove { dx, dy } => {
+                // x11-dl's XTestFakeRelativeMotionEvent binding doesn't match libXtst's
+                // signature, so move relative to the queried pointer position instead.
+                let (x, y) = self.pointer();
+                let (w, h) = self.screen_size();
+                let nx = (x + dx as c_int).clamp(0, w as c_int - 1);
+                let ny = (y + dy as c_int).clamp(0, h as c_int - 1);
+                unsafe { (self.xtest.XTestFakeMotionEvent)(d, -1, nx, ny, 0) };
+            }
+            InputEvent::MousePosition { x, y, width, height } => {
+                let (fx, fy) = super::scale_position(x, y, width, height, self.screen_size());
+                unsafe { (self.xtest.XTestFakeMotionEvent)(d, -1, fx as c_int, fy as c_int, 0) };
+            }
+            InputEvent::MouseButton { button, down } => {
+                let b = match button {
+                    1 => 1,
+                    2 => 2,
+                    3 => 3,
+                    4 => 8,
+                    5 => 9,
+                    _ => return,
+                };
+                unsafe { (self.xtest.XTestFakeButtonEvent)(d, b, down as c_int, 0) };
+            }
+            InputEvent::Scroll(v) => {
+                self.scroll += v as i32;
+                while self.scroll.abs() >= 120 {
+                    self.click(if self.scroll > 0 { 4 } else { 5 });
+                    self.scroll -= 120 * self.scroll.signum();
+                }
+            }
+            InputEvent::HScroll(v) => {
+                self.hscroll += v as i32;
+                while self.hscroll.abs() >= 120 {
+                    self.click(if self.hscroll > 0 { 7 } else { 6 });
+                    self.hscroll -= 120 * self.hscroll.signum();
+                }
+            }
+            InputEvent::GamepadArrival { index } => {
+                self.pads.entry(index).or_insert_with(|| Gamepad::create(index).map_err(|e| tracing::warn!("virtual gamepad: {e:#}")).ok());
+            }
+            InputEvent::Gamepad(s) => {
+                // Controllers whose bit left the mask were unplugged.
+                self.pads.retain(|i, _| s.active_mask & (1 << i) != 0);
+                let pad = self.pads.entry(s.index).or_insert_with(|| Gamepad::create(s.index).map_err(|e| tracing::warn!("virtual gamepad: {e:#}")).ok());
+                if let Some(p) = pad {
+                    p.update(&s);
+                }
+            }
+        }
+        unsafe { (self.xlib.XFlush)(d) };
+    }
+}
+
+/// Windows virtual-key → X11 keysym.
+fn vk_to_keysym(vk: u8) -> Option<u32> {
+    Some(match vk {
+        0x41..=0x5A => vk as u32 + 0x20, // a..z
+        0x30..=0x39 => vk as u32,
+        0x70..=0x87 => 0xFFBE + (vk - 0x70) as u32, // F1..F24
+        0x60..=0x69 => 0xFFB0 + (vk - 0x60) as u32, // KP_0..KP_9
+        0x08 => 0xFF08,
+        0x09 => 0xFF09,
+        0x0D => 0xFF0D,
+        0x10 | 0xA0 => 0xFFE1,
+        0xA1 => 0xFFE2,
+        0x11 | 0xA2 => 0xFFE3,
+        0xA3 => 0xFFE4,
+        0x12 | 0xA4 => 0xFFE9,
+        0xA5 => 0xFFEA,
+        0x13 => 0xFF13,
+        0x14 => 0xFFE5,
+        0x1B => 0xFF1B,
+        0x20 => 0x20,
+        0x21 => 0xFF55,
+        0x22 => 0xFF56,
+        0x23 => 0xFF57,
+        0x24 => 0xFF50,
+        0x25 => 0xFF51,
+        0x26 => 0xFF52,
+        0x27 => 0xFF53,
+        0x28 => 0xFF54,
+        0x2C => 0xFF61,
+        0x2D => 0xFF63,
+        0x2E => 0xFFFF,
+        0x5B => 0xFFEB,
+        0x5C => 0xFFEC,
+        0x5D => 0xFF67,
+        0x6A => 0xFFAA,
+        0x6B => 0xFFAB,
+        0x6D => 0xFFAD,
+        0x6E => 0xFFAE,
+        0x6F => 0xFFAF,
+        0x90 => 0xFF7F,
+        0x91 => 0xFF14,
+        0xBA => 0x3B,
+        0xBB => 0x3D,
+        0xBC => 0x2C,
+        0xBD => 0x2D,
+        0xBE => 0x2E,
+        0xBF => 0x2F,
+        0xC0 => 0x60,
+        0xDB => 0x5B,
+        0xDC => 0x5C,
+        0xDD => 0x5D,
+        0xDE => 0x27,
+        _ => return None,
+    })
+}
+
+// ---- uinput gamepad ----
+
+const EV_SYN: u16 = 0;
+const EV_KEY: u16 = 1;
+const EV_ABS: u16 = 3;
+const ABS_X: u16 = 0;
+const ABS_Y: u16 = 1;
+const ABS_Z: u16 = 2;
+const ABS_RX: u16 = 3;
+const ABS_RY: u16 = 4;
+const ABS_RZ: u16 = 5;
+const ABS_HAT0X: u16 = 0x10;
+const ABS_HAT0Y: u16 = 0x11;
+const UI_SET_EVBIT: u64 = 0x4004_5564;
+const UI_SET_KEYBIT: u64 = 0x4004_5565;
+const UI_SET_ABSBIT: u64 = 0x4004_5567;
+const UI_DEV_CREATE: u64 = 0x5501;
+const UI_DEV_DESTROY: u64 = 0x5502;
+
+/// Moonlight button bit → Linux key code (Xbox 360 layout, as xpad reports it).
+const BUTTONS: [(u32, u16); 11] = [
+    (0x1000, 0x130), // A → BTN_SOUTH
+    (0x2000, 0x131), // B → BTN_EAST
+    (0x4000, 0x133), // X → BTN_NORTH
+    (0x8000, 0x134), // Y → BTN_WEST
+    (0x0100, 0x136), // LB → BTN_TL
+    (0x0200, 0x137), // RB → BTN_TR
+    (0x0020, 0x13a), // Back → BTN_SELECT
+    (0x0010, 0x13b), // Start → BTN_START
+    (0x0400, 0x13c), // Home → BTN_MODE
+    (0x0040, 0x13d), // LS → BTN_THUMBL
+    (0x0080, 0x13e), // RS → BTN_THUMBR
+];
+
+#[repr(C)]
+struct InputId {
+    bustype: u16,
+    vendor: u16,
+    product: u16,
+    version: u16,
+}
+
+#[repr(C)]
+struct UinputUserDev {
+    name: [u8; 80],
+    id: InputId,
+    ff_effects_max: u32,
+    absmax: [i32; 64],
+    absmin: [i32; 64],
+    absfuzz: [i32; 64],
+    absflat: [i32; 64],
+}
+
+unsafe extern "C" {
+    fn ioctl(fd: c_int, request: u64, ...) -> c_int;
+}
+
+struct Gamepad {
+    file: File,
+    last: GamepadState,
+}
+
+impl Gamepad {
+    fn create(index: u8) -> anyhow::Result<Self> {
+        let file = OpenOptions::new().write(true).custom_flags(0o4000 /* O_NONBLOCK */).open("/dev/uinput").map_err(|e| anyhow::anyhow!("/dev/uinput: {e} (add the user to the input group)"))?;
+        let fd = file.as_raw_fd();
+        let mut dev: UinputUserDev = unsafe { std::mem::zeroed() };
+        let name = format!("Moonlight Host Pad {}", index + 1);
+        dev.name[..name.len()].copy_from_slice(name.as_bytes());
+        dev.id = InputId { bustype: 0x03, vendor: 0x045e, product: 0x028e, version: 0x110 };
+        unsafe {
+            ioctl(fd, UI_SET_EVBIT, EV_KEY as c_int);
+            ioctl(fd, UI_SET_EVBIT, EV_ABS as c_int);
+            for (_, code) in BUTTONS {
+                ioctl(fd, UI_SET_KEYBIT, code as c_int);
+            }
+            for (axis, min, max) in [(ABS_X, -32768, 32767), (ABS_Y, -32768, 32767), (ABS_RX, -32768, 32767), (ABS_RY, -32768, 32767), (ABS_Z, 0, 255), (ABS_RZ, 0, 255), (ABS_HAT0X, -1, 1), (ABS_HAT0Y, -1, 1)] {
+                ioctl(fd, UI_SET_ABSBIT, axis as c_int);
+                dev.absmin[axis as usize] = min;
+                dev.absmax[axis as usize] = max;
+                if max > 255 {
+                    dev.absfuzz[axis as usize] = 16;
+                    dev.absflat[axis as usize] = 128;
+                }
+            }
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(&dev as *const _ as *const u8, std::mem::size_of::<UinputUserDev>()) };
+        (&file).write_all(bytes)?;
+        if unsafe { ioctl(fd, UI_DEV_CREATE) } < 0 {
+            anyhow::bail!("UI_DEV_CREATE failed: {}", std::io::Error::last_os_error());
+        }
+        tracing::info!(index, "virtual gamepad created");
+        Ok(Self { file, last: GamepadState::default() })
+    }
+
+    fn emit(&self, buf: &mut Vec<u8>, kind: u16, code: u16, value: i32) {
+        buf.extend_from_slice(&[0u8; 16]); // struct timeval (kernel fills it)
+        buf.extend_from_slice(&kind.to_ne_bytes());
+        buf.extend_from_slice(&code.to_ne_bytes());
+        buf.extend_from_slice(&value.to_ne_bytes());
+    }
+
+    fn update(&mut self, s: &GamepadState) {
+        let mut buf = Vec::with_capacity(24 * 20);
+        let changed = s.buttons ^ self.last.buttons;
+        for (bit, code) in BUTTONS {
+            if changed & bit != 0 {
+                self.emit(&mut buf, EV_KEY, code, (s.buttons & bit != 0) as i32);
+            }
+        }
+        let hat = |neg: u32, pos: u32| (s.buttons & pos != 0) as i32 - (s.buttons & neg != 0) as i32;
+        let flip = |v: i16| -(v as i32).clamp(-32767, 32767);
+        for (axis, value, old) in [
+            (ABS_X, s.left_x as i32, self.last.left_x as i32),
+            (ABS_Y, flip(s.left_y), flip(self.last.left_y)),
+            (ABS_RX, s.right_x as i32, self.last.right_x as i32),
+            (ABS_RY, flip(s.right_y), flip(self.last.right_y)),
+            (ABS_Z, s.left_trigger as i32, self.last.left_trigger as i32),
+            (ABS_RZ, s.right_trigger as i32, self.last.right_trigger as i32),
+            (ABS_HAT0X, hat(0x4, 0x8), i32::MIN),
+            (ABS_HAT0Y, hat(0x1, 0x2), i32::MIN),
+        ] {
+            if value != old {
+                self.emit(&mut buf, EV_ABS, axis, value);
+            }
+        }
+        self.emit(&mut buf, EV_SYN, 0, 0);
+        let _ = (&self.file).write_all(&buf);
+        self.last = *s;
+    }
+}
+
+impl Drop for Gamepad {
+    fn drop(&mut self) {
+        unsafe { ioctl(self.file.as_raw_fd(), UI_DEV_DESTROY) };
+    }
+}

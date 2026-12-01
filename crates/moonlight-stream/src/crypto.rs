@@ -64,6 +64,19 @@ impl StreamCipher {
         .is_ok()
     }
 
+    /// AES-128-CBC with PKCS#7 padding (host side of encrypted audio).
+    pub fn cbc_encrypt(&self, iv: &[u8; 16], plain: &[u8]) -> Vec<u8> {
+        use cbc::cipher::BlockEncryptMut;
+        let mut buf = vec![0u8; (plain.len() / 16 + 1) * 16];
+        buf[..plain.len()].copy_from_slice(plain);
+        let n = cbc::Encryptor::<Aes128>::new(GenericArray::from_slice(&self.key), GenericArray::from_slice(iv))
+            .encrypt_padded_mut::<Pkcs7>(&mut buf, plain.len())
+            .expect("buffer sized for PKCS#7 padding")
+            .len();
+        buf.truncate(n);
+        buf
+    }
+
     /// AES-128-CBC with PKCS#7 padding (encrypted audio).
     pub fn cbc_decrypt<'a>(&self, iv: &[u8; 16], buf: &'a mut [u8]) -> Option<&'a [u8]> {
         cbc::Decryptor::<Aes128>::new(
@@ -89,6 +102,15 @@ pub fn tagged_iv(seq: u32, origin: u8, stream: u8) -> [u8; 12] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cbc_roundtrip() {
+        let c = StreamCipher::new([5; 16]);
+        let iv = [9u8; 16];
+        let mut ct = c.cbc_encrypt(&iv, b"opus packet bytes");
+        assert_eq!(ct.len(), 32);
+        assert_eq!(c.cbc_decrypt(&iv, &mut ct).unwrap(), b"opus packet bytes");
+    }
 
     #[test]
     fn gcm_roundtrip() {
