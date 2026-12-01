@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Vendored, patched gpui crates (see third_party/README.md) — not workspace members.
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -79,3 +81,9 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 debug = "line-tables-only"
+
+# gpui patched for video surfaces on Windows (D3D11, zero-copy) and Linux (wgpu NV12).
+[patch.crates-io]
+gpui-unofficial = { path = "third_party/gpui-unofficial" }
+gpui-wgpu-gpui-unofficial = { path = "third_party/gpui-wgpu-gpui-unofficial" }
+gpui-windows-gpui-unofficial = { path = "third_party/gpui-windows-gpui-unofficial" }

@@ -2502,8 +2502,6 @@ dependencies = [
 [[package]]
 name = "gpui-unofficial"
 version = "1.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e27380f5ffbef6a200041b6592295307f7fd606b4b67dc5aa16964c141e85b1"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2620,8 +2618,6 @@ dependencies = [
 [[package]]
 name = "gpui-wgpu-gpui-unofficial"
 version = "1.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c29ad0348e9b8582d7b2471fee9a25a0dce2cdb02205812ddab02c0af75fa725"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2651,8 +2647,6 @@ dependencies = [
 [[package]]
 name = "gpui-windows-gpui-unofficial"
 version = "1.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd6519f69b52698bb202a59879aaba676454be174d7a6de17ebab803f99d836a"
 dependencies = [
  "accesskit",
  "accesskit_windows",

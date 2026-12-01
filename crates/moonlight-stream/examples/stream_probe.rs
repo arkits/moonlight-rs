@@ -160,6 +160,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             std::fs::write(path.replace(".pgm", ".ppm"), out)?;
                         }
+                        #[allow(unreachable_patterns)]
+                        _ => {}
                     }
                     println!("wrote {path}");
                     dumped += 1;

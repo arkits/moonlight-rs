@@ -11,7 +11,6 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
-#[cfg(target_os = "macos")]
 use gpui::surface;
 use gpui::{
     Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
@@ -36,6 +35,9 @@ pub struct ActiveStream {
     pub current: Option<DecodedFrame>,
     /// Texture for CPU-decoded (FFmpeg) frames.
     cpu_image: Option<Arc<RenderImage>>,
+    /// GPU video surface for the current frame (Windows / Linux).
+    #[cfg(not(target_os = "macos"))]
+    video: Option<Arc<gpui::VideoFrame>>,
     pub focus: FocusHandle,
     pub stream_size: (u32, u32),
     pub codec: &'static str,
@@ -90,6 +92,8 @@ impl ActiveStream {
             sink,
             current: None,
             cpu_image: None,
+            #[cfg(not(target_os = "macos"))]
+            video: None,
             focus,
             stream_size,
             codec,
@@ -198,10 +202,51 @@ impl MoonlightApp {
             return div().into_any_element();
         };
         if let Some(mut frame) = stream.sink.take() {
+            // NV12 / D3D11 frames become a GPU video surface (Windows, Linux).
+            #[cfg(not(target_os = "macos"))]
+            {
+                let image = std::mem::replace(&mut frame.image, FrameImage::Bgra(Vec::new()));
+                stream.video = match image {
+                    FrameImage::Nv12 {
+                        y,
+                        y_stride,
+                        uv,
+                        uv_stride,
+                    } => Some(Arc::new(gpui::VideoFrame::new(
+                        frame.width,
+                        frame.height,
+                        gpui::VideoFrameData::Nv12 {
+                            y,
+                            y_stride,
+                            uv,
+                            uv_stride,
+                        },
+                    ))),
+                    #[cfg(target_os = "windows")]
+                    FrameImage::D3d11 {
+                        texture,
+                        array_index,
+                        owner,
+                    } => Some(Arc::new(gpui::VideoFrame::new(
+                        frame.width,
+                        frame.height,
+                        gpui::VideoFrameData::D3D11 {
+                            texture,
+                            array_index,
+                            owner,
+                        },
+                    ))),
+                    other => {
+                        frame.image = other;
+                        None
+                    }
+                };
+            }
             // CPU (BGRA) frames become a gpui image; the previous one must be
             // evicted from the sprite atlas or GPU memory grows every frame.
-            #[allow(irrefutable_let_patterns)] // only one variant off macOS
-            if let FrameImage::Bgra(px) = &mut frame.image {
+            if let FrameImage::Bgra(px) = &mut frame.image
+                && !px.is_empty()
+            {
                 let buf = image::RgbaImage::from_raw(frame.width, frame.height, std::mem::take(px));
                 if let Some(buf) = buf {
                     let new = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
@@ -230,13 +275,20 @@ impl MoonlightApp {
                     .object_fit(ObjectFit::Contain)
                     .into_any_element(),
             ),
+            #[cfg(not(target_os = "macos"))]
+            _ if stream.video.is_some() => Some(
+                surface(stream.video.clone().unwrap())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+            ),
             Some(FrameImage::Bgra(_)) => stream.cpu_image.clone().map(|img| {
                 gpui::img(gpui::ImageSource::Render(img))
                     .size_full()
                     .object_fit(ObjectFit::Contain)
                     .into_any_element()
             }),
-            None => None,
+            _ => None,
         };
 
         let mut root = div()

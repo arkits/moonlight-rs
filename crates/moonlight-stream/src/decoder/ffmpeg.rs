@@ -1,10 +1,16 @@
-//! Cross-platform decoder on FFmpeg (`--features ffmpeg`): the path for
-//! Windows and Linux, and a fallback elsewhere.
+//! Cross-platform decoder on FFmpeg: the path for Windows and Linux, and an
+//! optional fallback on macOS.
 //!
-//! Hardware decoding is used when available — D3D11VA on Windows, VAAPI on
-//! Linux, VideoToolbox on macOS — with frames copied back to system memory;
-//! otherwise FFmpeg's software decoders (libdav1d for AV1). Output is BGRA,
-//! which any renderer can upload as a texture.
+//! Hardware decoding is used when available (D3D11VA on Windows, VAAPI on
+//! Linux, VideoToolbox on macOS), with software decoders as fallback (libdav1d
+//! for AV1). Output depends on what the renderer can take — see [`Output`]:
+//!
+//! - [`Output::D3d11`] (Windows): FFmpeg decodes into textures on the
+//!   *renderer's own* D3D11 device, created shader-readable, and frames are
+//!   handed over as texture slices — zero copies.
+//! - [`Output::Nv12`]: NV12 planes in system memory; the renderer uploads them
+//!   and converts to RGB on the GPU (no CPU colour conversion).
+//! - [`Output::Bgra`]: CPU BGRA for renderers that can only draw images.
 
 use std::ffi::{CStr, c_int};
 use std::ptr;
@@ -40,6 +46,22 @@ const HW_DEVICE: Option<(ff::AVHWDeviceType, ff::AVPixelFormat)> = None;
 /// `SWS_BILINEAR`: a `#define` before FFmpeg 8, an enum after — same value in both.
 const SWS_BILINEAR: c_int = 2;
 
+/// What decoded frames are converted to before they reach the [`FrameSink`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    /// Tightly packed BGRA ([`FrameImage::Bgra`]).
+    Bgra,
+    /// NV12 planes in system memory ([`FrameImage::Nv12`]).
+    Nv12,
+    /// Zero-copy D3D11 texture slices on the given device ([`FrameImage::D3d11`]).
+    /// Falls back to [`Output::Nv12`] for software-decoded frames.
+    #[cfg(target_os = "windows")]
+    D3d11 {
+        /// Raw `ID3D11Device*` owned by the renderer.
+        device: usize,
+    },
+}
+
 fn av_err(code: c_int) -> String {
     let mut buf = [0 as std::ffi::c_char; 128];
     unsafe {
@@ -48,16 +70,29 @@ fn av_err(code: c_int) -> String {
     }
 }
 
+/// State the `get_format` callback needs (pointed to by `AVCodecContext.opaque`).
+struct FormatChoice {
+    hw_format: ff::AVPixelFormat,
+    /// Allocate the frame pool shader-readable so the renderer can sample it.
+    shader_readable: bool,
+}
+
 /// Picks the hardware surface format if the decoder offers it, else software.
 unsafe extern "C" fn get_format(
     ctx: *mut ff::AVCodecContext,
     fmts: *const ff::AVPixelFormat,
 ) -> ff::AVPixelFormat {
     unsafe {
-        let wanted = *((*ctx).opaque as *const ff::AVPixelFormat);
+        let choice = &*((*ctx).opaque as *const FormatChoice);
         let mut p = fmts;
         while *p != ff::AVPixelFormat::AV_PIX_FMT_NONE {
-            if *p == wanted {
+            if *p == choice.hw_format {
+                if choice.shader_readable {
+                    #[cfg(target_os = "windows")]
+                    if !d3d11::make_frames_shader_readable(ctx) {
+                        tracing::warn!("could not create shader-readable decoder surfaces");
+                    }
+                }
                 return *p;
             }
             p = p.add(1);
@@ -67,15 +102,94 @@ unsafe extern "C" fn get_format(
     }
 }
 
+#[cfg(target_os = "windows")]
+mod d3d11 {
+    use super::*;
+
+    const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
+
+    /// `IUnknown::AddRef` through the COM vtable.
+    pub unsafe fn add_ref(obj: usize) {
+        unsafe {
+            let vtbl = *(obj as *const *const unsafe extern "system" fn(usize) -> u32);
+            (*vtbl.add(1))(obj);
+        }
+    }
+
+    /// A D3D11VA device context wrapping the renderer's own `ID3D11Device`.
+    pub unsafe fn device_from_renderer(device: usize) -> Option<*mut ff::AVBufferRef> {
+        unsafe {
+            let mut buf = ff::av_hwdevice_ctx_alloc(ff::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA);
+            if buf.is_null() {
+                return None;
+            }
+            let hwdev = (*buf).data as *mut ff::AVHWDeviceContext;
+            let d3d = (*hwdev).hwctx as *mut ff::AVD3D11VADeviceContext;
+            // FFmpeg releases the device when the context is freed.
+            add_ref(device);
+            (*d3d).device = device as *mut ff::ID3D11Device;
+            let r = ff::av_hwdevice_ctx_init(buf);
+            if r < 0 {
+                tracing::warn!("D3D11VA on the renderer's device failed: {}", av_err(r));
+                ff::av_buffer_unref(&mut buf);
+                return None;
+            }
+            Some(buf)
+        }
+    }
+
+    /// Called from `get_format`: allocate the decoder's texture array with
+    /// `D3D11_BIND_SHADER_RESOURCE` (plus spare surfaces held by the renderer).
+    pub unsafe fn make_frames_shader_readable(ctx: *mut ff::AVCodecContext) -> bool {
+        unsafe {
+            let mut frames: *mut ff::AVBufferRef = ptr::null_mut();
+            if ff::avcodec_get_hw_frames_parameters(
+                ctx,
+                (*ctx).hw_device_ctx,
+                ff::AVPixelFormat::AV_PIX_FMT_D3D11,
+                &mut frames,
+            ) < 0
+            {
+                return false;
+            }
+            let fctx = (*frames).data as *mut ff::AVHWFramesContext;
+            let d3d = (*fctx).hwctx as *mut ff::AVD3D11VAFramesContext;
+            (*d3d).BindFlags |= D3D11_BIND_SHADER_RESOURCE;
+            // The renderer keeps the current frame (and the previous one until the
+            // next paint) referenced; make sure the decoder never runs dry.
+            (*fctx).initial_pool_size += 3;
+            if ff::av_hwframe_ctx_init(frames) < 0 {
+                ff::av_buffer_unref(&mut frames);
+                return false;
+            }
+            ff::av_buffer_unref(&mut (*ctx).hw_frames_ctx);
+            (*ctx).hw_frames_ctx = frames;
+            true
+        }
+    }
+
+    /// Keeps a decoded surface alive while the renderer uses it.
+    pub struct FrameRef(pub *mut ff::AVFrame);
+    // The AVFrame is only freed (never mutated) from other threads.
+    unsafe impl Send for FrameRef {}
+    unsafe impl Sync for FrameRef {}
+    impl Drop for FrameRef {
+        fn drop(&mut self) {
+            unsafe { ff::av_frame_free(&mut self.0) }
+        }
+    }
+}
+
 pub struct FfmpegDecoder {
     sink: Arc<FrameSink>,
     prefer_hw: bool,
+    output: Output,
     ctx: *mut ff::AVCodecContext,
     packet: *mut ff::AVPacket,
     frame: *mut ff::AVFrame,
     sw_frame: *mut ff::AVFrame,
     sws: *mut ff::SwsContext,
-    hw_format: Box<ff::AVPixelFormat>,
+    choice: Box<FormatChoice>,
     pub hardware: bool,
     reported: bool,
     native_av1_hw: bool,
@@ -86,16 +200,25 @@ pub struct FfmpegDecoder {
 unsafe impl Send for FfmpegDecoder {}
 
 impl FfmpegDecoder {
+    /// BGRA output (works with any renderer).
     pub fn new(sink: Arc<FrameSink>, prefer_hw: bool) -> Self {
+        Self::with_output(sink, prefer_hw, Output::Bgra)
+    }
+
+    pub fn with_output(sink: Arc<FrameSink>, prefer_hw: bool, output: Output) -> Self {
         Self {
             sink,
             prefer_hw,
+            output,
             ctx: ptr::null_mut(),
             packet: ptr::null_mut(),
             frame: ptr::null_mut(),
             sw_frame: ptr::null_mut(),
             sws: ptr::null_mut(),
-            hw_format: Box::new(ff::AVPixelFormat::AV_PIX_FMT_NONE),
+            choice: Box::new(FormatChoice {
+                hw_format: ff::AVPixelFormat::AV_PIX_FMT_NONE,
+                shader_readable: false,
+            }),
             hardware: false,
             reported: false,
             native_av1_hw: false,
@@ -130,7 +253,14 @@ impl FfmpegDecoder {
         }
     }
 
-    fn emit(&mut self, src: *const ff::AVFrame, frame_index: u32) -> Result<()> {
+    /// Convert a system-memory frame with swscale into `target`.
+    fn scale(
+        &mut self,
+        src: *const ff::AVFrame,
+        target: ff::AVPixelFormat,
+        dst: [*mut u8; 2],
+        dst_stride: [c_int; 2],
+    ) -> Result<()> {
         unsafe {
             let (w, h) = ((*src).width, (*src).height);
             let fmt: ff::AVPixelFormat = std::mem::transmute((*src).format);
@@ -141,7 +271,7 @@ impl FfmpegDecoder {
                 fmt,
                 w,
                 h,
-                ff::AVPixelFormat::AV_PIX_FMT_BGRA,
+                target,
                 SWS_BILINEAR,
                 ptr::null_mut(),
                 ptr::null_mut(),
@@ -150,27 +280,26 @@ impl FfmpegDecoder {
             if self.sws.is_null() {
                 return Err(Error::Decoder("sws_getCachedContext failed".into()));
             }
-            // We ask the host for Rec. 601; honour full/limited range from the stream.
+            // We ask the host for Rec. 601; honour the stream's range and keep it in the output.
             let full = (*src).color_range == ff::AVColorRange::AVCOL_RANGE_JPEG;
             let coeffs = ff::sws_getCoefficients(ff::SWS_CS_ITU601);
+            let out_full = if target == ff::AVPixelFormat::AV_PIX_FMT_BGRA {
+                1
+            } else {
+                full as c_int
+            };
             ff::sws_setColorspaceDetails(
                 self.sws,
                 coeffs,
                 full as c_int,
                 coeffs,
-                1,
+                out_full,
                 0,
                 1 << 16,
                 1 << 16,
             );
-            let mut out = vec![0u8; (w * h * 4) as usize];
-            let dst = [
-                out.as_mut_ptr(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            ];
-            let dst_stride = [w * 4, 0, 0, 0];
+            let dst = [dst[0], dst[1], ptr::null_mut(), ptr::null_mut()];
+            let dst_stride = [dst_stride[0], dst_stride[1], 0, 0];
             ff::sws_scale(
                 self.sws,
                 (*src).data.as_ptr() as *const *const u8,
@@ -180,13 +309,72 @@ impl FfmpegDecoder {
                 dst.as_ptr(),
                 dst_stride.as_ptr(),
             );
-            self.sink.push(DecodedFrame {
-                image: FrameImage::Bgra(out),
+        }
+        Ok(())
+    }
+
+    fn push(&self, image: FrameImage, w: c_int, h: c_int, frame_index: u32) {
+        self.sink.push(DecodedFrame {
+            image,
+            frame_index,
+            width: w as u32,
+            height: h as u32,
+            decoded_at: Instant::now(),
+        });
+    }
+
+    /// Hand a system-memory frame to the sink in the configured format.
+    fn emit_cpu(&mut self, src: *const ff::AVFrame, frame_index: u32) -> Result<()> {
+        unsafe {
+            let (w, h) = ((*src).width, (*src).height);
+            if self.output == Output::Bgra {
+                let mut out = vec![0u8; (w * h * 4) as usize];
+                self.scale(
+                    src,
+                    ff::AVPixelFormat::AV_PIX_FMT_BGRA,
+                    [out.as_mut_ptr(), ptr::null_mut()],
+                    [w * 4, 0],
+                )?;
+                self.push(FrameImage::Bgra(out), w, h, frame_index);
+                return Ok(());
+            }
+            // NV12: copy the planes straight through when the frame already is NV12
+            // (hardware transfers), otherwise let swscale interleave the chroma.
+            let (cw, ch) = ((w + 1) / 2, (h + 1) / 2);
+            let (y_stride, uv_stride) = (w as usize, (cw * 2) as usize);
+            let mut y = vec![0u8; y_stride * h as usize];
+            let mut uv = vec![0u8; uv_stride * ch as usize];
+            if (*src).format == ff::AVPixelFormat::AV_PIX_FMT_NV12 as c_int {
+                for (plane, dst, stride, rows) in [
+                    (0usize, &mut y, y_stride, h as usize),
+                    (1, &mut uv, uv_stride, ch as usize),
+                ] {
+                    let line = (*src).linesize[plane] as usize;
+                    for r in 0..rows {
+                        let from =
+                            std::slice::from_raw_parts((*src).data[plane].add(r * line), stride);
+                        dst[r * stride..(r + 1) * stride].copy_from_slice(from);
+                    }
+                }
+            } else {
+                self.scale(
+                    src,
+                    ff::AVPixelFormat::AV_PIX_FMT_NV12,
+                    [y.as_mut_ptr(), uv.as_mut_ptr()],
+                    [y_stride as c_int, uv_stride as c_int],
+                )?;
+            }
+            self.push(
+                FrameImage::Nv12 {
+                    y,
+                    y_stride: y_stride as u32,
+                    uv,
+                    uv_stride: uv_stride as u32,
+                },
+                w,
+                h,
                 frame_index,
-                width: w as u32,
-                height: h as u32,
-                decoded_at: Instant::now(),
-            });
+            );
         }
         Ok(())
     }
@@ -218,25 +406,47 @@ impl FfmpegDecoder {
                         av_err(r)
                     )));
                 }
-                let is_hw = (*self.frame).format == *self.hw_format as c_int;
+                let is_hw = (*self.frame).format == self.choice.hw_format as c_int;
                 if !self.reported {
                     self.reported = true;
-                    tracing::info!(hardware = is_hw, "first frame decoded");
+                    tracing::info!(hardware = is_hw, output = ?self.output, "first frame decoded");
                 }
-                let src = if is_hw {
+                let res = if is_hw {
+                    #[cfg(target_os = "windows")]
+                    if self.choice.shader_readable {
+                        // Zero-copy: hand the renderer this decoder surface (texture + slice).
+                        let frame = self.frame;
+                        let (w, h) = ((*frame).width, (*frame).height);
+                        let texture = (*frame).data[0] as usize;
+                        let array_index = (*frame).data[1] as usize as u32;
+                        let owner = d3d11::FrameRef(ff::av_frame_clone(frame));
+                        self.push(
+                            FrameImage::D3d11 {
+                                texture,
+                                array_index,
+                                owner: Box::new(owner),
+                            },
+                            w,
+                            h,
+                            au.frame_index,
+                        );
+                        ff::av_frame_unref(self.frame);
+                        continue;
+                    }
                     // Copy the hardware surface back to system memory (NV12).
                     let r = ff::av_hwframe_transfer_data(self.sw_frame, self.frame, 0);
                     if r < 0 {
-                        return Err(Error::Decoder(format!(
+                        Err(Error::Decoder(format!(
                             "av_hwframe_transfer_data: {}",
                             av_err(r)
-                        )));
+                        )))
+                    } else {
+                        (*self.sw_frame).color_range = (*self.frame).color_range;
+                        self.emit_cpu(self.sw_frame, au.frame_index)
                     }
-                    self.sw_frame
                 } else {
-                    self.frame
+                    self.emit_cpu(self.frame, au.frame_index)
                 };
-                let res = self.emit(src, au.frame_index);
                 ff::av_frame_unref(self.frame);
                 ff::av_frame_unref(self.sw_frame);
                 res?;
@@ -259,7 +469,18 @@ impl VideoDecoder for FfmpegDecoder {
         unsafe {
             // Open the hardware device first: whether it exists decides the decoder.
             let mut dev: *mut ff::AVBufferRef = ptr::null_mut();
-            if let (true, Some((dev_type, _))) = (self.prefer_hw, HW_DEVICE) {
+            self.choice.shader_readable = false;
+            #[cfg(target_os = "windows")]
+            if let (true, Output::D3d11 { device }) = (self.prefer_hw, self.output)
+                && device != 0
+                && let Some(buf) = d3d11::device_from_renderer(device)
+            {
+                dev = buf;
+                self.choice.shader_readable = true;
+            }
+            if dev.is_null()
+                && let (true, Some((dev_type, _))) = (self.prefer_hw, HW_DEVICE)
+            {
                 let r =
                     ff::av_hwdevice_ctx_create(&mut dev, dev_type, ptr::null(), ptr::null_mut(), 0);
                 if r < 0 {
@@ -283,6 +504,7 @@ impl VideoDecoder for FfmpegDecoder {
                 codec = ff::avcodec_find_decoder(id);
             }
             if codec.is_null() {
+                ff::av_buffer_unref(&mut dev);
                 return Err(Error::Unsupported(format!(
                     "FFmpeg has no decoder for {format:?}"
                 )));
@@ -299,10 +521,10 @@ impl VideoDecoder for FfmpegDecoder {
 
             self.hardware = false;
             if let (false, Some((_, pix))) = (dev.is_null(), HW_DEVICE) {
-                *self.hw_format = pix;
+                self.choice.hw_format = pix;
                 (*ctx).hw_device_ctx = ff::av_buffer_ref(dev);
                 ff::av_buffer_unref(&mut dev);
-                (*ctx).opaque = &*self.hw_format as *const ff::AVPixelFormat as *mut _;
+                (*ctx).opaque = &*self.choice as *const FormatChoice as *mut _;
                 (*ctx).get_format = Some(get_format);
                 self.hardware = true;
             }
@@ -314,7 +536,7 @@ impl VideoDecoder for FfmpegDecoder {
             self.frame = ff::av_frame_alloc();
             self.sw_frame = ff::av_frame_alloc();
             let name = CStr::from_ptr((*codec).name).to_string_lossy();
-            tracing::info!(decoder = %name, hardware = self.hardware, width, height, fps, "FFmpeg decoder ready");
+            tracing::info!(decoder = %name, hardware = self.hardware, zero_copy = self.choice.shader_readable, width, height, fps, "FFmpeg decoder ready");
         }
         Ok(())
     }

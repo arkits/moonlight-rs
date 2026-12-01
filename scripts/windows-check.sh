@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 docker build -q -t moonlight-rs-windows -f ci/windows.Dockerfile ci >/dev/null
-tar -c --exclude=./target --exclude=./.git . | docker run --rm -i \
+COPYFILE_DISABLE=1 tar -c --no-xattrs --exclude=./target --exclude=./.git . | docker run --rm -i \
   -v moonlight-rs-windows-target:/target \
   -v moonlight-rs-windows-cargo:/usr/local/cargo/registry \
   -e CARGO_TARGET_DIR=/target \

@@ -1016,9 +1016,17 @@ fn make_decoder(sink: Arc<FrameSink>) -> Box<dyn moonlight_stream::VideoDecoder>
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Box::new(moonlight_stream::decoder::ffmpeg::FfmpegDecoder::new(
-            sink, true,
-        ))
+        use moonlight_stream::decoder::ffmpeg::{FfmpegDecoder, Output};
+        // Windows: decode straight into textures on the renderer's D3D11 device
+        // (zero-copy). Elsewhere: NV12 planes, converted to RGB on the GPU.
+        #[cfg(target_os = "windows")]
+        let output = match gpui::d3d11_device() {
+            0 => Output::Nv12,
+            device => Output::D3d11 { device },
+        };
+        #[cfg(not(target_os = "windows"))]
+        let output = Output::Nv12;
+        Box::new(FfmpegDecoder::with_output(sink, true, output))
     }
 }
 

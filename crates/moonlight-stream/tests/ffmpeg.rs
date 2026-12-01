@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use moonlight_stream::decoder::ffmpeg::FfmpegDecoder;
+use moonlight_stream::decoder::ffmpeg::{FfmpegDecoder, Output};
 use moonlight_stream::decoder::{FrameImage, FrameSink};
 use moonlight_stream::video::av1;
 use moonlight_stream::{AccessUnit, VideoDecoder, VideoFormats};
@@ -35,8 +35,13 @@ fn split_av1(data: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn run(format: VideoFormats, aus: Vec<Vec<u8>>, hw: bool) {
+    run_output(format, aus.clone(), hw, Output::Bgra);
+    run_output(format, aus, hw, Output::Nv12);
+}
+
+fn run_output(format: VideoFormats, aus: Vec<Vec<u8>>, hw: bool, output: Output) {
     let sink = Arc::new(FrameSink::default());
-    let mut dec = FfmpegDecoder::new(sink.clone(), hw);
+    let mut dec = FfmpegDecoder::with_output(sink.clone(), hw, output);
     dec.setup(format, 320, 240, 30).unwrap();
     let mut decoded = 0;
     for (i, data) in aus.into_iter().enumerate() {
@@ -51,13 +56,26 @@ fn run(format: VideoFormats, aus: Vec<Vec<u8>>, hw: bool) {
         assert!(dec.decode(&au), "{format:?} hw={hw}: frame {i} failed");
         if let Some(f) = sink.take() {
             assert_eq!((f.width, f.height), (320, 240));
-            #[allow(irrefutable_let_patterns)]
-            let FrameImage::Bgra(px) = &f.image else {
-                panic!("expected BGRA")
-            };
-            assert_eq!(px.len(), 320 * 240 * 4);
-            // testsrc is colourful: the frame must not be uniformly black.
-            assert!(px.chunks(4).any(|p| p[0] > 64 || p[1] > 64 || p[2] > 64));
+            match &f.image {
+                FrameImage::Bgra(px) => {
+                    assert_eq!(px.len(), 320 * 240 * 4);
+                    // testsrc is colourful: the frame must not be uniformly black.
+                    assert!(px.chunks(4).any(|p| p[0] > 64 || p[1] > 64 || p[2] > 64));
+                }
+                FrameImage::Nv12 {
+                    y,
+                    y_stride,
+                    uv,
+                    uv_stride,
+                } => {
+                    assert_eq!((*y_stride, *uv_stride), (320, 320));
+                    assert_eq!((y.len(), uv.len()), (320 * 240, 320 * 120));
+                    // Chroma must vary (colour bars), not sit at neutral grey.
+                    assert!(uv.iter().any(|&c| !(110..=146).contains(&c)));
+                }
+                #[allow(unreachable_patterns)]
+                _ => panic!("unexpected frame type for {output:?}"),
+            }
             decoded += 1;
         }
     }

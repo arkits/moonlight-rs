@@ -26,6 +26,21 @@ pub enum FrameImage {
     PixelBuffer(PixelBuffer),
     /// CPU BGRA pixels, tightly packed (`width * 4` bytes per row).
     Bgra(Vec<u8>),
+    /// CPU NV12: `height` rows of luma, `height / 2` rows of interleaved CbCr.
+    Nv12 {
+        y: Vec<u8>,
+        y_stride: u32,
+        uv: Vec<u8>,
+        uv_stride: u32,
+    },
+    /// A decoder surface on the renderer's D3D11 device (zero-copy): an NV12
+    /// `ID3D11Texture2D*` slice, kept alive by `owner`.
+    #[cfg(target_os = "windows")]
+    D3d11 {
+        texture: usize,
+        array_index: u32,
+        owner: Box<dyn Send + Sync>,
+    },
 }
 
 pub struct DecodedFrame {

@@ -93,17 +93,13 @@ pub struct Session {
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
-/// Is `ip` on a local network (LAN, link-local, CGNAT/Tailscale)? Remote
+/// Is `ip` on a local network (LAN, link-local)? Remote
 /// streams use smaller packets to fit typical Internet MTUs.
 pub fn is_local_address(ip: IpAddr) -> bool {
+    // VPN overlays (Tailscale/CGNAT 100.64.0.0/10) are *not* local: their MTU is
+    // ~1280, so they need the smaller "remote" packet size (as moonlight-common-c).
     match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || (o[0] == 100 && (o[1] & 0xC0) == 64)
-        }
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
         IpAddr::V6(v6) => {
             v6.is_loopback()
                 || (v6.segments()[0] & 0xfe00) == 0xfc00

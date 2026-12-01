@@ -11,7 +11,7 @@ docker build -q -t moonlight-rs-linux -f ci/linux.Dockerfile ci >/dev/null
 cmd=${1:-check}
 args="--workspace"
 [[ $cmd == check ]] && args+=" --all-targets"
-tar -c --exclude=./target --exclude=./.git . | docker run --rm -i \
+COPYFILE_DISABLE=1 tar -c --no-xattrs --exclude=./target --exclude=./.git . | docker run --rm -i \
   -v moonlight-rs-linux-target:/target \
   -v moonlight-rs-linux-cargo:/usr/local/cargo/registry \
   -e CARGO_TARGET_DIR=/target \
