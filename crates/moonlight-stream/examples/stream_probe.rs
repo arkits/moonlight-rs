@@ -126,7 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s = &session.stats;
     let elapsed = start.elapsed().as_secs_f64();
     println!(
-        "frames: received {} decoded {} dropped {} lost {} recovered-pkts {} | {:.1} fps | {:.1} Mbps | frame {}x{} | host latency {:.1} ms",
+        "frames: received {} decoded {} dropped {} lost {} recovered-pkts {} | {:.1} fps | {:.1} Mbps | frame {}x{} | host latency {:.1} ms | rtt {} ms",
         s.frames_received.load(Relaxed),
         s.frames_decoded.load(Relaxed),
         s.frames_dropped.load(Relaxed),
@@ -139,6 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         s.host_latency_100us_total.load(Relaxed) as f64
             / 10.0
             / s.frames_received.load(Relaxed).max(1) as f64,
+        s.rtt_ms.load(Relaxed),
     );
     session.stop();
     rt.block_on(http.quit_app())?;

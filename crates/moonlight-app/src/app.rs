@@ -487,6 +487,20 @@ impl MoonlightApp {
         cx.notify();
     }
 
+    pub(crate) fn wake_host(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        let Some(host) = self.host(uuid) else { return };
+        let Some(mac) = host.saved.mac.as_deref().and_then(moonlight_client::wol::parse_mac) else {
+            self.error("No MAC address known for this host", cx);
+            return;
+        };
+        let last_ip = host.addresses().iter().find_map(|a| a.host.parse().ok());
+        let name = host.saved.name.clone();
+        match moonlight_client::wol::wake(mac, last_ip) {
+            Ok(()) => self.info(format!("Sent Wake-on-LAN to {name}. It may take a minute to come online."), cx),
+            Err(e) => self.error(format!("Wake-on-LAN failed: {e}"), cx),
+        }
+    }
+
     pub(crate) fn unpair(&mut self, uuid: &str, cx: &mut Context<Self>) {
         if let Some(http) = self.http_for(uuid) {
             rt::spawn(async move { http.unpair().await });
@@ -564,8 +578,17 @@ impl MoonlightApp {
             for app in apps {
                 let http = http.clone();
                 let tx = tx.clone();
+                let host_uuid = uuid.clone();
                 rt::spawn(async move {
-                    if let Ok(bytes) = http.app_asset(app.id).await {
+                    // Show the cached copy instantly, then refresh from the host.
+                    let cached = moonlight_client::boxart::load(&host_uuid, app.id);
+                    if let Some(c) = &cached {
+                        let _ = tx.send((app.id, c.clone()));
+                    }
+                    if let Ok(bytes) = http.app_asset(app.id).await
+                        && cached.as_deref() != Some(&bytes[..])
+                    {
+                        moonlight_client::boxart::store(&host_uuid, app.id, &bytes);
                         let _ = tx.send((app.id, bytes));
                     }
                 });

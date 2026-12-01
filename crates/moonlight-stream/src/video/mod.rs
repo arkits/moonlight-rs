@@ -49,6 +49,9 @@ pub struct VideoStats {
     /// Sum of network+queue latency (µs) for decoded frames, for averaging.
     pub decode_time_us_total: AtomicU64,
     pub host_latency_100us_total: AtomicU64,
+    /// ENet round-trip time to the host (control stream).
+    pub rtt_ms: std::sync::atomic::AtomicU32,
+    pub rtt_var_ms: std::sync::atomic::AtomicU32,
 }
 
 pub struct VideoStream {

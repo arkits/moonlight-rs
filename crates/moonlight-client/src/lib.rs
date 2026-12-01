@@ -8,11 +8,13 @@
 //! All network calls are async (tokio). UIs should own a [`tokio::runtime::Runtime`]
 //! and hop results back to their own executor.
 
+pub mod boxart;
 pub mod discovery;
 pub mod error;
 pub mod http;
 pub mod store;
 mod tls;
+pub mod wol;
 
 pub use error::Error;
 pub use http::{HostAddress, LaunchVerb, NvHttp};

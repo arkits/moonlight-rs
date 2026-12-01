@@ -54,6 +54,8 @@ impl MoonlightApp {
                 .map(|a| a.to_string())
                 .unwrap_or_default();
             let paired = host.saved.server_cert_pem.is_some();
+            let can_wake = host.status == HostStatus::Offline && host.saved.mac.is_some();
+            let wake_uuid = uuid.clone();
             let open_uuid = uuid.clone();
             let unpair_uuid = uuid.clone();
             let remove_uuid = uuid.clone();
@@ -107,6 +109,12 @@ impl MoonlightApp {
                     div()
                         .flex()
                         .gap_2()
+                        .when(can_wake, |el| {
+                            el.child(button(("wake", ix), "Wake").on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.wake_host(&wake_uuid, cx);
+                            })))
+                        })
                         .when(paired, |el| {
                             el.child(button(("unpair", ix), "Unpair").on_click(cx.listener(
                                 move |this, _, _, cx| {

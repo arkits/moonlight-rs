@@ -156,6 +156,7 @@ pub fn start(
     key: [u8; 16],
     events: Sender<SessionEvent>,
     saw_video: Arc<AtomicBool>,
+    stats: Arc<crate::video::VideoStats>,
 ) -> Result<(ControlHandle, std::thread::JoinHandle<()>)> {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<()>>(1);
@@ -178,6 +179,7 @@ pub fn start(
                 ready_tx.clone(),
                 events.clone(),
                 saw_video,
+                &stats,
             ) {
                 tracing::error!("control stream: {e}");
                 let _ = ready_tx.send(Err(e));
@@ -210,6 +212,7 @@ fn run(
     ready: Sender<Result<()>>,
     events: Sender<SessionEvent>,
     saw_video: Arc<AtomicBool>,
+    stats: &crate::video::VideoStats,
 ) -> Result<()> {
     let bind: SocketAddr = if remote.is_ipv4() {
         "0.0.0.0:0".parse().unwrap()
@@ -337,6 +340,9 @@ fn run(
             );
             last_ping = Instant::now();
             sent = true;
+            let peer = host.peer(peer_id);
+            stats.rtt_ms.store(peer.round_trip_time().as_millis() as u32, Ordering::Relaxed);
+            stats.rtt_var_ms.store(peer.round_trip_time_variance().as_millis() as u32, Ordering::Relaxed);
         }
         if sent {
             host.flush();
