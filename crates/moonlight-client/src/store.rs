@@ -93,6 +93,10 @@ pub struct Store {
 
 impl Store {
     pub fn default_location() -> Self {
+        // `MOONLIGHT_STATE=/path/state.json`: use another state file (tests, screenshots).
+        if let Some(p) = std::env::var_os("MOONLIGHT_STATE") {
+            return Self { path: PathBuf::from(p) };
+        }
         let dir = directories::ProjectDirs::from("com", "moonlight-rs", "Moonlight")
             .map(|d| d.config_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."));

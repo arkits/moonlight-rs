@@ -24,6 +24,18 @@ use moonlight_stream::{Session, SessionEvent, SessionParams, TerminationReason};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
+/// Keyboard / controller navigation input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nav {
+    Up,
+    Down,
+    Left,
+    Right,
+    Activate,
+    Back,
+    Settings,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     Hosts,
@@ -60,6 +72,15 @@ pub struct MoonlightApp {
     pub(crate) banner: Option<Banner>,
     /// Focus target for the non-stream screens, so menu actions always have a dispatch path.
     pub(crate) root_focus: gpui::FocusHandle,
+    /// Focused card on the hosts / apps grid (keyboard + controller navigation).
+    pub(crate) nav: usize,
+    /// Show the focus ring (after the first keyboard/controller input).
+    pub(crate) nav_active: bool,
+    /// Columns of the current grid, measured at render time.
+    pub(crate) grid_cols: usize,
+    /// Controller navigation while not streaming.
+    menu_pad: Option<crate::menupad::MenuPad>,
+    _menu_pad_task: Option<gpui::Task<()>>,
     pub(crate) address_input: Entity<InputState>,
     /// Pairing handshakes still in flight, host uuid → PIN. Sunshine keeps a
     /// pending request per client for 5 minutes and rejects new ones with 409,
@@ -101,6 +122,11 @@ impl MoonlightApp {
             modal: None,
             banner: None,
             root_focus: cx.focus_handle(),
+            nav: 0,
+            nav_active: false,
+            grid_cols: 1,
+            menu_pad: None,
+            _menu_pad_task: None,
             address_input,
             pending_pairs: Default::default(),
             stream: None,
@@ -766,6 +792,9 @@ impl MoonlightApp {
     ) {
         let events = session.events.clone();
         let focus = cx.focus_handle();
+        // The stream's own poller takes over the controllers.
+        self.menu_pad = None;
+        self._menu_pad_task = None;
         let mut stream = ActiveStream::new(
             uuid,
             app_title,
@@ -905,6 +934,80 @@ impl MoonlightApp {
         cx.notify();
     }
 
+    /// Start controller navigation for the library (idempotent; off while streaming).
+    pub(crate) fn ensure_menu_pad(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_pad.is_some() || self.stream.is_some() {
+            return;
+        }
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        self.menu_pad = Some(crate::menupad::MenuPad::start(tx));
+        let window = window.window_handle();
+        self._menu_pad_task = Some(cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(nav) = rx.next().await {
+                let ok = window.update(cx, |_, window, cx| this.update(cx, |this, cx| this.navigate(nav, window, cx)).is_ok());
+                if !matches!(ok, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Move the focus / activate / go back on the current screen.
+    pub(crate) fn navigate(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() || self.stream.is_some() {
+            return;
+        }
+        let count = match &self.screen {
+            Screen::Hosts => self.hosts.len(),
+            Screen::Apps { uuid } => self.host(uuid).map(|h| h.apps.len()).unwrap_or(0),
+            _ => 0,
+        };
+        match nav {
+            Nav::Back => {
+                if self.screen != Screen::Hosts {
+                    self.screen = Screen::Hosts;
+                    self.nav = 0;
+                }
+            }
+            Nav::Settings => {
+                self.screen = if self.screen == Screen::Settings { Screen::Hosts } else { Screen::Settings };
+                self.nav = 0;
+            }
+            Nav::Activate if self.nav_active && count > 0 => {
+                let ix = self.nav.min(count - 1);
+                match self.screen.clone() {
+                    Screen::Hosts => {
+                        let uuid = self.hosts[ix].uuid().to_owned();
+                        self.nav = 0;
+                        self.open_host(&uuid, cx);
+                    }
+                    Screen::Apps { uuid } => {
+                        if let Some(app) = self.host(&uuid).and_then(|h| h.apps.get(ix).cloned()) {
+                            self.launch(&uuid, app, window, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ if count == 0 => {}
+            // The first key/button press just reveals the focus ring.
+            _ if !self.nav_active => self.nav_active = true,
+            dir => {
+                let cols = self.grid_cols.max(1) as isize;
+                let step = match dir {
+                    Nav::Left => -1,
+                    Nav::Right => 1,
+                    Nav::Up => -cols,
+                    Nav::Down => cols,
+                    _ => 0,
+                };
+                self.nav = (self.nav as isize + step).clamp(0, count as isize - 1) as usize;
+            }
+        }
+        cx.notify();
+    }
+
     /// Window-scoped handlers for the menu / shortcut / toolbar actions.
     pub(crate) fn with_actions(el: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         use crate::menu::*;
@@ -985,6 +1088,19 @@ impl MoonlightApp {
 
     /// Drive `moonlight stream <host> <app>`: called every render until it fires.
     pub(crate) fn maybe_auto_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Debug / screenshots: MOONLIGHT_OPEN=settings | library (first paired host's apps).
+        static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if let Ok(target) = std::env::var("MOONLIGHT_OPEN")
+            && !OPENED.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            if target == "settings" {
+                self.screen = Screen::Settings;
+                OPENED.store(true, std::sync::atomic::Ordering::Relaxed);
+            } else if let Some(uuid) = self.hosts.iter().find(|h| h.status == HostStatus::Online && h.is_paired()).map(|h| h.uuid().to_owned()) {
+                OPENED.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.open_host(&uuid, cx);
+            }
+        }
         let Some((host_q, app_q)) = self.auto_stream.clone() else {
             return;
         };

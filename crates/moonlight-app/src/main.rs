@@ -3,6 +3,7 @@
 mod app;
 mod gamepad;
 mod keymap;
+mod menupad;
 mod menu;
 mod model;
 mod platform;
@@ -59,6 +60,10 @@ fn main() {
                             cx,
                         ))),
                         app_id: Some("com.moonlight-rs.Moonlight".into()),
+                        // Screenshots / automation: float above other windows without taking focus.
+                        kind: if std::env::var_os("MOONLIGHT_FLOATING").is_some() { gpui::WindowKind::PopUp } else { gpui::WindowKind::Normal },
+                        // Frosted window: the desktop shows through, blurred, behind the translucent UI.
+                        window_background: if cfg!(target_os = "macos") { gpui::WindowBackgroundAppearance::Blurred } else { gpui::WindowBackgroundAppearance::Opaque },
                         ..Default::default()
                     },
                     move |window, cx| {
@@ -70,6 +75,9 @@ fn main() {
                     },
                 )
                 .expect("failed to open window");
-            window.update(cx, |_, _, cx| cx.activate(true)).ok();
+            // MOONLIGHT_NO_ACTIVATE: open without stealing focus (screenshots / automation).
+            if std::env::var_os("MOONLIGHT_NO_ACTIVATE").is_none() {
+                window.update(cx, |_, _, cx| cx.activate(true)).ok();
+            }
         });
 }
