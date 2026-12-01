@@ -21,37 +21,79 @@ pub struct AccessUnit {
     pub host_latency_100us: Option<u16>,
 }
 
+/// Give up on reference-frame invalidation after this many consecutive drops.
+const CONSECUTIVE_DROP_LIMIT: u32 = 120;
+/// Frame header types (byte 3 of the per-frame header).
+const FRAME_IDR: u8 = 2;
+const FRAME_INTRA_REFRESH: u8 = 4;
+const FRAME_REFS_INVALIDATED: u8 = 5;
+const NV_EXTRA_FLAG_LTR: u8 = 0x1;
+
 pub struct Depacketizer {
     format: VideoFormats,
     version: AppVersion,
+    /// Host and decoder both support reference frame invalidation.
+    rfi: bool,
     next_frame: u32,
+    /// First frame after the last one delivered to the decoder.
+    start_frame: u32,
     waiting_for_idr: bool,
+    waiting_for_rfi: bool,
+    idr_seen: bool,
+    consecutive_drops: u32,
     last_stream_packet: Option<u32>,
     pub frames_dropped: u64,
 }
 
-pub enum DepacketizeResult {
-    Frame(AccessUnit),
-    /// Frame dropped; an IDR must be requested.
-    NeedIdr,
-    Dropped,
+/// What the host must do so decoding can continue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    /// Send a full keyframe.
+    Idr,
+    /// Stop referencing frames `start..=end` (reference frame invalidation).
+    Rfi { start: u32, end: u32 },
+}
+
+impl Recovery {
+    fn merge(a: Option<Recovery>, b: Option<Recovery>) -> Option<Recovery> {
+        match (a, b) {
+            (Some(Recovery::Idr), _) | (_, Some(Recovery::Idr)) => Some(Recovery::Idr),
+            (Some(Recovery::Rfi { start, .. }), Some(Recovery::Rfi { end, .. })) => {
+                Some(Recovery::Rfi { start, end })
+            }
+            (x, None) | (None, x) => x,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// A decodable frame, and whether the host marked it a long-term reference (ACK it).
+    pub frame: Option<(AccessUnit, bool)>,
+    pub request: Option<Recovery>,
 }
 
 impl Depacketizer {
-    pub fn new(format: VideoFormats, version: AppVersion) -> Self {
+    pub fn new(format: VideoFormats, version: AppVersion, rfi: bool) -> Self {
         Self {
             format,
             version,
+            rfi,
             next_frame: 0,
+            start_frame: 0,
             waiting_for_idr: true,
+            waiting_for_rfi: false,
+            idr_seen: false,
+            consecutive_drops: 0,
             last_stream_packet: None,
             frames_dropped: 0,
         }
     }
 
-    /// Force a resync on the next IDR (e.g. after a decoder error or queue loss).
+    /// Force a resync on the next IDR (e.g. after a decoder error or queue overflow).
     pub fn require_idr(&mut self) {
         self.waiting_for_idr = true;
+        self.waiting_for_rfi = false;
     }
 
     fn frame_header_len(&self, first_byte: u8) -> usize {
@@ -71,41 +113,116 @@ impl Depacketizer {
         }
     }
 
-    pub fn process(&mut self, frame: &CompletedFrame, lost_before: bool) -> DepacketizeResult {
-        if lost_before || (self.next_frame != 0 && frame.frame_index != self.next_frame) {
-            self.waiting_for_idr = true;
+    /// Frames up to `end` are unusable: decide between RFI and a full IDR.
+    fn on_loss(&mut self, end: u32) -> Recovery {
+        self.consecutive_drops += 1;
+        if self.consecutive_drops >= CONSECUTIVE_DROP_LIMIT {
+            tracing::debug!("consecutive drop limit reached; requesting IDR");
+            self.consecutive_drops = 0;
+            self.require_idr();
+            return Recovery::Idr;
+        }
+        if self.rfi && self.idr_seen && !self.waiting_for_idr {
+            self.waiting_for_rfi = true;
+            return Recovery::Rfi {
+                start: self.start_frame,
+                end,
+            };
+        }
+        self.require_idr();
+        Recovery::Idr
+    }
+
+    pub fn process(&mut self, frame: &CompletedFrame, lost_before: bool) -> Outcome {
+        let mut request = None;
+        let gap = self.next_frame != 0 && frame.frame_index != self.next_frame;
+        if lost_before || gap {
+            tracing::debug!(
+                expected = self.next_frame,
+                got = frame.frame_index,
+                "video frame(s) lost"
+            );
+            request = Some(self.on_loss(frame.frame_index.wrapping_sub(1)));
         }
         self.next_frame = frame.frame_index.wrapping_add(1);
 
+        let Some((au, header_type, ltr)) = self.assemble(frame) else {
+            self.frames_dropped += 1;
+            let r = self.on_loss(frame.frame_index);
+            return Outcome {
+                frame: None,
+                request: Recovery::merge(request, Some(r)),
+            };
+        };
+        if self.waiting_for_idr && !au.is_idr {
+            self.frames_dropped += 1;
+            return Outcome {
+                frame: None,
+                request: Recovery::merge(request, Some(Recovery::Idr)),
+            };
+        }
+        let recovers =
+            au.is_idr || matches!(header_type, FRAME_INTRA_REFRESH | FRAME_REFS_INVALIDATED);
+        if self.waiting_for_rfi && !recovers {
+            // This frame may reference lost data: drop it and extend the invalidated range.
+            self.frames_dropped += 1;
+            let r = self.on_loss(frame.frame_index);
+            return Outcome {
+                frame: None,
+                request: Recovery::merge(request, Some(r)),
+            };
+        }
+        if au.is_idr {
+            self.idr_seen = true;
+        }
+        if self.waiting_for_rfi {
+            tracing::debug!(
+                frame = frame.frame_index,
+                header_type,
+                "recovered via reference frame invalidation"
+            );
+        }
+        self.waiting_for_idr = false;
+        self.waiting_for_rfi = false;
+        self.consecutive_drops = 0;
+        self.start_frame = frame.frame_index.wrapping_add(1);
+        Outcome {
+            frame: Some((au, ltr)),
+            request,
+        }
+    }
+
+    /// Concatenate a frame's payloads. Returns `(au, frame header type, is_ltr)`.
+    fn assemble(&mut self, frame: &CompletedFrame) -> Option<(AccessUnit, u8, bool)> {
         let mut data = Vec::with_capacity(frame.packets.iter().map(Vec::len).sum());
         let mut host_latency = None;
         let mut header_type = 0u8;
+        let mut ltr = false;
         let mut last_payload_len = 0usize;
         let mut header_len = 0usize;
         let av1 = is_av1(self.format);
         let n_packets = frame.packets.len();
         for (i, pkt) in frame.packets.iter().enumerate() {
-            let Some(info) = PacketInfo::parse(pkt) else {
-                return self.drop_frame();
-            };
+            let info = PacketInfo::parse(pkt)?;
             let spi = (info.stream_packet_index >> 8) & 0xFF_FFFF;
             if i == 0 && info.flags & FLAG_SOF == 0 {
-                return self.drop_frame();
+                return None;
             }
             if i > 0
                 && self
                     .last_stream_packet
                     .is_some_and(|last| spi != (last + 1) & 0xFF_FFFF)
             {
-                return self.drop_frame();
+                return None;
             }
             self.last_stream_packet = Some(spi);
             let mut payload = &pkt[info.data_offset + NV_HEADER_LEN..];
             if i == 0 {
                 if payload.len() < 8 {
-                    return self.drop_frame();
+                    return None;
                 }
                 header_type = payload[3];
+                ltr = info.extra_flags & NV_EXTRA_FLAG_LTR != 0;
                 if self.version.is_sunshine() {
                     host_latency = Some(u16::from_le_bytes([payload[1], payload[2]]));
                 }
@@ -119,7 +236,7 @@ impl Depacketizer {
                 let hdr = if n_packets == 1 { header_len } else { 0 };
                 let real = last_payload_len.saturating_sub(hdr);
                 if last_payload_len <= hdr || real > payload.len() {
-                    return self.drop_frame();
+                    return None;
                 }
                 payload = &payload[..real];
             }
@@ -131,27 +248,16 @@ impl Depacketizer {
                 data.pop();
             }
         }
-
-        let is_idr = header_type == 2 || contains_parameter_sets(&data, self.format);
-        if self.waiting_for_idr && !is_idr {
-            self.frames_dropped += 1;
-            return DepacketizeResult::NeedIdr;
-        }
-        self.waiting_for_idr = false;
-        DepacketizeResult::Frame(AccessUnit {
+        let is_idr = header_type == FRAME_IDR || contains_parameter_sets(&data, self.format);
+        let au = AccessUnit {
             frame_index: frame.frame_index,
             data,
             is_idr,
             rtp_timestamp: frame.rtp_timestamp,
             receive_time: frame.first_packet_time,
             host_latency_100us: host_latency,
-        })
-    }
-
-    fn drop_frame(&mut self) -> DepacketizeResult {
-        self.frames_dropped += 1;
-        self.waiting_for_idr = true;
-        DepacketizeResult::NeedIdr
+        };
+        Some((au, header_type, ltr))
     }
 }
 
@@ -234,10 +340,73 @@ mod tests {
         p
     }
 
+    fn hevc_frame(index: u32, spi: u32, header_type: u8, nal: u8) -> CompletedFrame {
+        let mut payload = vec![0x01, 0, 0, header_type, 0, 0, 0, 0];
+        payload.extend_from_slice(&[0, 0, 0, 1, nal, 0x01, 0xAB]);
+        CompletedFrame {
+            frame_index: index,
+            rtp_timestamp: 0,
+            first_packet_time: Instant::now(),
+            packets: vec![packet(
+                spi,
+                FLAG_SOF | FLAG_EOF | FLAG_CONTAINS_PIC_DATA,
+                &payload,
+            )],
+        }
+    }
+
+    #[test]
+    fn rfi_recovers_without_idr() {
+        let ver = AppVersion::parse("7.1.431.-1");
+        let mut d = Depacketizer::new(VideoFormats::H265, ver, true);
+        const VPS: u8 = 32 << 1;
+        const TRAIL: u8 = 1 << 1;
+        assert!(d.process(&hevc_frame(1, 0, 2, VPS), false).frame.is_some()); // IDR
+        assert!(
+            d.process(&hevc_frame(2, 1, 1, TRAIL), false)
+                .frame
+                .is_some()
+        );
+        // Frames 3-4 lost; frame 5 is an ordinary P-frame → dropped, RFI for 3..=5.
+        let o = d.process(&hevc_frame(5, 4, 1, TRAIL), false);
+        assert!(o.frame.is_none());
+        assert_eq!(o.request, Some(Recovery::Rfi { start: 3, end: 5 }));
+        // Another dependent frame extends the range.
+        let o = d.process(&hevc_frame(6, 5, 1, TRAIL), false);
+        assert_eq!(o.request, Some(Recovery::Rfi { start: 3, end: 6 }));
+        // The host's refs-invalidated P-frame resumes decoding with no IDR.
+        let o = d.process(&hevc_frame(7, 6, 5, TRAIL), false);
+        assert!(o.frame.is_some() && o.request.is_none());
+        assert!(
+            d.process(&hevc_frame(8, 7, 1, TRAIL), false)
+                .frame
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn without_rfi_waits_for_idr() {
+        let ver = AppVersion::parse("7.1.431.-1");
+        let mut d = Depacketizer::new(VideoFormats::H265, ver, false);
+        assert!(
+            d.process(&hevc_frame(1, 0, 2, 32 << 1), false)
+                .frame
+                .is_some()
+        );
+        let o = d.process(&hevc_frame(3, 2, 5, 1 << 1), false);
+        assert!(o.frame.is_none());
+        assert_eq!(o.request, Some(Recovery::Idr));
+        assert!(
+            d.process(&hevc_frame(4, 3, 2, 32 << 1), false)
+                .frame
+                .is_some()
+        );
+    }
+
     #[test]
     fn av1_trims_last_packet_padding() {
         let ver = AppVersion::parse("7.1.431.-1");
-        let mut d = Depacketizer::new(VideoFormats::AV1_MAIN8, ver);
+        let mut d = Depacketizer::new(VideoFormats::AV1_MAIN8, ver, false);
         // 8-byte frame header: 0x01, latency, type=2 (IDR), last payload len = 3 (LE16)
         let mut first = vec![0x01, 0, 0, 2, 3, 0, 0, 0];
         first.extend_from_slice(&[0xAA; 16]);
@@ -252,7 +421,7 @@ mod tests {
                 packet(1, FLAG_EOF | FLAG_CONTAINS_PIC_DATA, &last),
             ],
         };
-        let DepacketizeResult::Frame(au) = d.process(&frame, false) else {
+        let Some((au, _)) = d.process(&frame, false).frame else {
             panic!("frame dropped")
         };
         assert_eq!(au.data.len(), 16 + 3);

@@ -50,6 +50,8 @@ pub struct Negotiated {
     /// Video payload size per packet (after any encryption header is subtracted).
     pub packet_size: u32,
     pub app_version: AppVersion,
+    /// Reference frame invalidation in use (host + decoder support it for this codec).
+    pub rfi: bool,
 }
 
 pub struct HandshakeParams<'a> {
@@ -59,6 +61,8 @@ pub struct HandshakeParams<'a> {
     pub server_codec_support: u32,
     pub config: &'a StreamConfig,
     pub remote: bool,
+    /// Codecs for which the local decoder can handle reference frame invalidation.
+    pub rfi_formats: VideoFormats,
 }
 
 /// Run the handshake. `on_audio_port` is called as soon as the audio port is
@@ -93,6 +97,8 @@ pub fn perform(
     let video_format =
         rtsp::choose_video_format(cfg.video_formats, p.server_codec_support, &sdp)
             .ok_or_else(|| Error::Unsupported("no common video codec with host".into()))?;
+    let rfi =
+        sdp.contains("x-nv-video[0].refPicInvalidation") && p.rfi_formats.intersects(video_format);
     let enc_supported = rtsp::sdp_attr_u32(&sdp, "x-ss-general.encryptionSupported").unwrap_or(0);
     let enc_requested = rtsp::sdp_attr_u32(&sdp, "x-ss-general.encryptionRequested").unwrap_or(0);
     let channels = cfg.audio.channel_count() as u8;
@@ -172,6 +178,7 @@ pub fn perform(
         hq_surround,
         audio_packet_ms,
         video_port,
+        rfi,
     );
     rtsp.request(
         "ANNOUNCE",
@@ -197,6 +204,7 @@ pub fn perform(
         opus,
         packet_size,
         app_version,
+        rfi,
     })
 }
 
@@ -215,6 +223,7 @@ fn build_sdp(
     hq_surround: bool,
     audio_packet_ms: u32,
     video_port: u16,
+    rfi: bool,
 ) -> String {
     let cfg = p.config;
     let mut a: Vec<(&str, String)> = Vec::new();
@@ -289,7 +298,11 @@ fn build_sdp(
         "x-nv-video[0].dynamicRangeMode",
         (format.intersects(VideoFormats::MASK_10BIT) as u8).to_string(),
     ));
-    a.push(("x-nv-video[0].maxNumReferenceFrames", "1".into()));
+    // 0 = encoder may use multiple references (needed to recover via RFI); 1 = single ref.
+    a.push((
+        "x-nv-video[0].maxNumReferenceFrames",
+        (if rfi { "0" } else { "1" }).into(),
+    ));
     a.push((
         "x-nv-video[0].clientRefreshRateX100",
         (cfg.fps * 100).to_string(),

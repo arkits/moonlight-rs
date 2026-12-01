@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossbeam_channel::Receiver;
-use moonlight_common::stream_config::StreamConfig;
+use moonlight_common::stream_config::{StreamConfig, VideoFormats};
 
 use crate::control::{self, ControlHandle};
 use crate::handshake::{self, HandshakeParams, Negotiated};
@@ -130,6 +130,16 @@ impl Session {
             server_codec_support: p.server_codec_support,
             config: &p.config,
             remote,
+            rfi_formats: [
+                VideoFormats::H264,
+                VideoFormats::H265,
+                VideoFormats::H265_MAIN10,
+                VideoFormats::AV1_MAIN8,
+                VideoFormats::AV1_MAIN10,
+            ]
+            .into_iter()
+            .filter(|f| decoder.supports_rfi(*f))
+            .fold(VideoFormats::empty(), |a, f| a | f),
         };
         let neg = handshake::perform(&hs, |port, ping| {
             match audio::bind_and_ping(p.host, port, ping, stop.clone()) {

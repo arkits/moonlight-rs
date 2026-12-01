@@ -527,6 +527,12 @@ impl VideoDecoder for VideoToolboxDecoder {
         Ok(())
     }
 
+    /// Same policy as moonlight-qt: VideoToolbox copes with HEVC/AV1 reference
+    /// invalidation, but H.264 RFI streams are unreliable on it.
+    fn supports_rfi(&self, format: VideoFormats) -> bool {
+        is_hevc(format) || is_av1(format)
+    }
+
     fn decode(&mut self, au: &AccessUnit) -> bool {
         match self.decode_inner(au) {
             Ok(()) => true,

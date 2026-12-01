@@ -26,6 +26,8 @@ const CHANNEL_COUNT: usize = 0x30;
 
 // Gen 7 encrypted packet types.
 const PTYPE_REQUEST_IDR: u16 = 0x0302;
+const PTYPE_INVALIDATE_REFS: u16 = 0x0301;
+const PTYPE_LTR_ACK: u16 = 0x0350;
 const PTYPE_START_B: u16 = 0x0307;
 const PTYPE_PERIODIC_PING: u16 = 0x0200;
 pub const PTYPE_INPUT: u16 = 0x0206;
@@ -52,6 +54,11 @@ pub enum ControlCommand {
         reliability: Reliability,
     },
     RequestIdr,
+    InvalidateRefs {
+        start: u32,
+        end: u32,
+    },
+    AckLtr(u32),
     Stop,
 }
 
@@ -71,6 +78,14 @@ impl ControlHandle {
     }
     pub fn request_idr(&self) {
         let _ = self.tx.send(ControlCommand::RequestIdr);
+    }
+    /// Ask the host to stop referencing frames `start..=end` (lighter than an IDR).
+    pub fn invalidate_refs(&self, start: u32, end: u32) {
+        let _ = self.tx.send(ControlCommand::InvalidateRefs { start, end });
+    }
+    /// Acknowledge a long-term reference frame so the host may use it for recovery.
+    pub fn ack_ltr(&self, frame: u32) {
+        let _ = self.tx.send(ControlCommand::AckLtr(frame));
     }
     pub fn stop(&self) {
         let _ = self.tx.send(ControlCommand::Stop);
@@ -288,6 +303,7 @@ fn run(
         let mut stop = false;
         let mut sent = false;
         let first = rx.recv_timeout(Duration::from_millis(1));
+        let mut pending_rfi: Option<(u32, u32)> = None;
         let mut handle_cmd = |cmd: ControlCommand,
                               host: &mut enet::Host<UdpSocket>,
                               framer: &mut Framer| match cmd {
@@ -312,6 +328,26 @@ fn run(
                 );
                 sent = true;
             }
+            ControlCommand::InvalidateRefs { start, end } => {
+                // Coalesce bursts (one per dropped frame) into a single request.
+                pending_rfi = Some(match pending_rfi {
+                    Some((s, _)) => (s, end),
+                    None => (start, end),
+                });
+            }
+            ControlCommand::AckLtr(frame) => {
+                let mut p = frame.to_le_bytes().to_vec();
+                p.extend_from_slice(&[0; 4]);
+                send(
+                    host,
+                    framer,
+                    PTYPE_LTR_ACK,
+                    &p,
+                    CHANNEL_URGENT,
+                    Reliability::Reliable,
+                );
+                sent = true;
+            }
             ControlCommand::Stop => stop = true,
         };
         match first {
@@ -323,6 +359,24 @@ fn run(
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => stop = true,
+        }
+        if let Some((start, end)) = pending_rfi {
+            tracing::debug!(start, end, "requesting reference frame invalidation");
+            // SS_RFI_REQUEST: first, reserved, last, reserved[3] (all LE32)
+            let mut p = Vec::with_capacity(24);
+            p.extend_from_slice(&start.to_le_bytes());
+            p.extend_from_slice(&[0; 4]);
+            p.extend_from_slice(&end.to_le_bytes());
+            p.extend_from_slice(&[0; 12]);
+            send(
+                &mut host,
+                &mut framer,
+                PTYPE_INVALIDATE_REFS,
+                &p,
+                CHANNEL_URGENT,
+                Reliability::Reliable,
+            );
+            sent = true;
         }
         if stop {
             host.peer_mut(peer_id).disconnect_now(0);

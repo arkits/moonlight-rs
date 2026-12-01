@@ -24,7 +24,7 @@ use crate::handshake::{Negotiated, SS_ENC_VIDEO};
 use crate::session::{SessionEvent, TerminationReason};
 use crate::{Result, udp};
 pub use depacketizer::AccessUnit;
-use depacketizer::{DepacketizeResult, Depacketizer};
+use depacketizer::{Depacketizer, Recovery};
 use queue::{AddResult, VideoQueue};
 
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,6 +36,11 @@ pub trait VideoDecoder: Send + 'static {
     fn setup(&mut self, format: VideoFormats, width: u32, height: u32, fps: u32) -> Result<()>;
     /// Decode one access unit. Return `false` to request an IDR frame (decoder error).
     fn decode(&mut self, au: &AccessUnit) -> bool;
+    /// Can this decoder keep going when the host invalidates reference frames
+    /// (instead of needing a new IDR after packet loss)?
+    fn supports_rfi(&self, _format: VideoFormats) -> bool {
+        false
+    }
 }
 
 #[derive(Default)]
@@ -46,6 +51,8 @@ pub struct VideoStats {
     pub bytes_received: AtomicU64,
     pub packets_recovered: AtomicU64,
     pub frames_lost: AtomicU64,
+    pub idr_requests: AtomicU64,
+    pub rfi_requests: AtomicU64,
     /// Sum of network+queue latency (µs) for decoded frames, for averaging.
     pub decode_time_us_total: AtomicU64,
     pub host_latency_100us_total: AtomicU64,
@@ -78,6 +85,7 @@ pub fn start(
     saw_video: Arc<AtomicBool>,
 ) -> Result<VideoStream> {
     decoder.setup(neg.video_format, width, height, fps)?;
+    let rfi = neg.rfi;
     let socket = udp::bind(host, SOCKET_BUFFER)?;
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     let remote = SocketAddr::new(host, neg.video_port);
@@ -114,6 +122,7 @@ pub fn start(
                     packet_size,
                     format,
                     version,
+                    rfi,
                     cipher,
                     au_tx,
                     control,
@@ -137,6 +146,7 @@ fn recv_loop(
     packet_size: usize,
     format: VideoFormats,
     version: crate::handshake::AppVersion,
+    rfi: bool,
     cipher: Option<StreamCipher>,
     au_tx: Sender<AccessUnit>,
     control: ControlHandle,
@@ -145,7 +155,15 @@ fn recv_loop(
     saw_video: &AtomicBool,
 ) -> std::result::Result<(), TerminationReason> {
     let mut queue = VideoQueue::new(packet_size);
-    let mut depack = Depacketizer::new(format, version);
+    let mut depack = Depacketizer::new(format, version, rfi);
+    // Debug aid: MOONLIGHT_SIM_VIDEO_LOSS=<percent> drops that share of video packets.
+    let sim_loss: u32 = std::env::var("MOONLIGHT_SIM_VIDEO_LOSS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if rfi {
+        tracing::info!("reference frame invalidation enabled");
+    }
     let recv_len = queue.shard_len() + 64 + if cipher.is_some() { 32 } else { 0 };
     let mut enc_buf = vec![0u8; recv_len];
     let started = std::time::Instant::now();
@@ -212,6 +230,10 @@ fn recv_loop(
         };
         buf.truncate(n);
         got_data = true;
+        if sim_loss > 0 && rand::random::<u32>() % 100 < sim_loss {
+            queue.recycle(buf);
+            continue;
+        }
         stats.bytes_received.fetch_add(n as u64, Ordering::Relaxed);
 
         let AddResult::Frame(frame) = queue.add_packet(buf) else {
@@ -228,8 +250,22 @@ fn recv_loop(
         for p in frame.packets {
             queue.recycle(p);
         }
-        match result {
-            DepacketizeResult::Frame(au) => {
+        match result.request {
+            Some(Recovery::Rfi { start, end }) => {
+                stats.rfi_requests.fetch_add(1, Ordering::Relaxed);
+                control.invalidate_refs(start, end);
+            }
+            Some(Recovery::Idr) => {
+                if last_idr_request.elapsed() > Duration::from_millis(100) {
+                    stats.idr_requests.fetch_add(1, Ordering::Relaxed);
+                    control.request_idr();
+                    last_idr_request = std::time::Instant::now();
+                }
+            }
+            None => {}
+        }
+        match result.frame {
+            Some((au, ltr)) => {
                 got_frame = true;
                 saw_video.store(true, Ordering::Relaxed);
                 stats.frames_received.fetch_add(1, Ordering::Relaxed);
@@ -238,25 +274,24 @@ fn recv_loop(
                         .host_latency_100us_total
                         .fetch_add(l as u64, Ordering::Relaxed);
                 }
+                if ltr {
+                    control.ack_ltr(au.frame_index);
+                }
                 match au_tx.try_send(au) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => {
                         // Decoder is behind: dropping breaks the reference chain, so resync.
                         stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
                         depack.require_idr();
+                        stats.idr_requests.fetch_add(1, Ordering::Relaxed);
                         control.request_idr();
                     }
                     Err(TrySendError::Disconnected(_)) => return Ok(()),
                 }
             }
-            DepacketizeResult::NeedIdr => {
+            None => {
                 stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
-                if last_idr_request.elapsed() > Duration::from_millis(100) {
-                    control.request_idr();
-                    last_idr_request = std::time::Instant::now();
-                }
             }
-            DepacketizeResult::Dropped => {}
         }
     }
     Ok(())
