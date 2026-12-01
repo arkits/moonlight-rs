@@ -129,6 +129,15 @@ moonlight-qt also pairs and streams from it.
 | Shortcut | Action |
 |---|---|
 | Ctrl+Alt+Shift+Q | Disconnect (app keeps running on the host) |
-| Ctrl+Alt+Shift+S | Statistics overlay |
+| Ctrl+Alt+Shift+S | Statistics overlay (top right, with frame-time / bitrate / RTT / fps graphs) |
+| Ctrl+Alt+Shift+L | Start/stop logging statistics to `stats/stream-<time>.csv` in the app data dir |
 | Ctrl+Alt+Shift+Z | Toggle mouse capture (relative mode) |
 | Ctrl+Alt+Shift+X | Toggle fullscreen |
+
+Settings → **Frame pacing** (on by default) queues one extra decoded frame so frames that arrive
+in a jittery pair are shown on consecutive refreshes instead of one being dropped; it costs at most
+one refresh of latency, only while frames arrive in bursts. **Log statistics to file** (or
+`MOONLIGHT_STATS_LOG=1`) writes one CSV row per second: fps in/decoded/shown, frames not shown,
+paints, Mbps, host encode and network+decode latency, RTT, frame-time p50/p99/max, loss and FEC
+counters.
+

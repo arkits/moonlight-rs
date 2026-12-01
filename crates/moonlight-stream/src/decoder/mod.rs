@@ -51,29 +51,101 @@ pub struct DecodedFrame {
     pub decoded_at: Instant,
 }
 
-/// Single-slot "latest frame" mailbox between the decoder and the renderer.
-/// The renderer always shows the newest frame; stale ones are dropped, which
-/// keeps latency at most one display refresh behind decode.
-#[derive(Default)]
+/// Mailbox between the decoder and the renderer, which takes one frame per
+/// display refresh.
+///
+/// - **Latest** (`pacing = false`): only the newest frame is kept. Lowest latency,
+///   but when network jitter lands two frames inside one refresh interval the
+///   first is never shown — a visible stutter.
+/// - **Paced** (default): up to one extra frame waits for the next refresh, so a
+///   jittery pair is shown on consecutive refreshes. Adds at most one refresh of
+///   latency, and only while frames are arriving in bursts.
 pub struct FrameSink {
-    latest: Mutex<Option<DecodedFrame>>,
+    queue: Mutex<std::collections::VecDeque<DecodedFrame>>,
+    pacing: std::sync::atomic::AtomicBool,
     pub frames_presented: AtomicU64,
+    /// Frames decoded but never shown.
     pub frames_replaced: AtomicU64,
 }
 
+impl Default for FrameSink {
+    fn default() -> Self {
+        Self {
+            queue: Mutex::new(std::collections::VecDeque::with_capacity(4)),
+            pacing: std::sync::atomic::AtomicBool::new(true),
+            frames_presented: AtomicU64::new(0),
+            frames_replaced: AtomicU64::new(0),
+        }
+    }
+}
+
 impl FrameSink {
+    /// Paced (true, default) or latest-frame (false) presentation.
+    pub fn set_pacing(&self, on: bool) {
+        self.pacing.store(on, Ordering::Relaxed);
+    }
+
     pub fn push(&self, frame: DecodedFrame) {
-        if self.latest.lock().unwrap().replace(frame).is_some() {
+        let mut q = self.queue.lock().unwrap();
+        q.push_back(frame);
+        // Hard cap: never queue more than two refreshes' worth.
+        while q.len() > 3 {
+            q.pop_front();
             self.frames_replaced.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    /// Take the newest frame, if one arrived since the last call.
+    /// The frame to show at this refresh, if any.
     pub fn take(&self) -> Option<DecodedFrame> {
-        let f = self.latest.lock().unwrap().take();
+        let mut q = self.queue.lock().unwrap();
+        // Keep at most one frame in reserve after this one (paced), or none (latest).
+        let reserve = if self.pacing.load(Ordering::Relaxed) { 1 } else { 0 };
+        while q.len() > 1 + reserve {
+            q.pop_front();
+            self.frames_replaced.fetch_add(1, Ordering::Relaxed);
+        }
+        let f = q.pop_front();
         if f.is_some() {
             self.frames_presented.fetch_add(1, Ordering::Relaxed);
         }
         f
+    }
+}
+
+#[cfg(test)]
+mod sink_tests {
+    use super::*;
+
+    fn frame(i: u32) -> DecodedFrame {
+        DecodedFrame { image: FrameImage::Bgra(Vec::new()), frame_index: i, width: 1, height: 1, decoded_at: Instant::now() }
+    }
+
+    #[test]
+    fn paced_sink_shows_a_burst_on_consecutive_refreshes() {
+        let sink = FrameSink::default();
+        // Two frames land inside one refresh interval (network jitter)…
+        sink.push(frame(1));
+        sink.push(frame(2));
+        // …both get shown, one per refresh, none dropped.
+        assert_eq!(sink.take().map(|f| f.frame_index), Some(1));
+        assert_eq!(sink.take().map(|f| f.frame_index), Some(2));
+        assert!(sink.take().is_none());
+        assert_eq!(sink.frames_replaced.load(Ordering::Relaxed), 0);
+        // A longer backlog is trimmed to one frame in reserve.
+        for i in 3..7 {
+            sink.push(frame(i));
+        }
+        assert_eq!(sink.take().map(|f| f.frame_index), Some(5));
+        assert_eq!(sink.take().map(|f| f.frame_index), Some(6));
+    }
+
+    #[test]
+    fn latest_sink_keeps_only_the_newest() {
+        let sink = FrameSink::default();
+        sink.set_pacing(false);
+        sink.push(frame(1));
+        sink.push(frame(2));
+        assert_eq!(sink.take().map(|f| f.frame_index), Some(2));
+        assert_eq!(sink.frames_replaced.load(Ordering::Relaxed), 1);
     }
 }

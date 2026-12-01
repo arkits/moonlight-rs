@@ -6,6 +6,7 @@ mod keymap;
 mod model;
 mod platform;
 mod rt;
+mod stats;
 mod stream;
 mod ui;
 

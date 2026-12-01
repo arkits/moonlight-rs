@@ -686,6 +686,7 @@ impl MoonlightApp {
 
         let uuid = uuid.to_owned();
         let sink = Arc::new(FrameSink::default());
+        sink.set_pacing(self.settings.frame_pacing);
         cx.spawn_in(window, async move |this, cx| {
             // 1. Ask the host to start (or resume) the app.
             let launch_config = config.clone();
@@ -771,6 +772,7 @@ impl MoonlightApp {
             stream_size,
             self.settings.relative_mouse,
             self.settings.show_stats,
+            self.settings.log_stats || std::env::var_os("MOONLIGHT_STATS_LOG").is_some(),
         );
         if self.settings.fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();

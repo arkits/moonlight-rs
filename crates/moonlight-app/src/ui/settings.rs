@@ -137,6 +137,8 @@ impl MoonlightApp {
             ("V-Sync", s.vsync, 4),
             ("Mute audio", s.mute_audio, 5),
             ("Statistics overlay", s.show_stats, 6),
+            ("Frame pacing", s.frame_pacing, 7),
+            ("Log statistics to file", s.log_stats, 8),
         ]
         .into_iter()
         .map(|(label, on, ix)| {
@@ -153,7 +155,9 @@ impl MoonlightApp {
                             3 => s.fullscreen = !s.fullscreen,
                             4 => s.vsync = !s.vsync,
                             5 => s.mute_audio = !s.mute_audio,
-                            _ => s.show_stats = !s.show_stats,
+                            6 => s.show_stats = !s.show_stats,
+                            7 => s.frame_pacing = !s.frame_pacing,
+                            _ => s.log_stats = !s.log_stats,
                         },
                         cx,
                     )

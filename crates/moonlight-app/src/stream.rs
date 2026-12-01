@@ -2,12 +2,12 @@
 //!
 //! Shortcuts (same as moonlight-qt):
 //! - Ctrl+Alt+Shift+Q — disconnect (the app keeps running on the host)
-//! - Ctrl+Alt+Shift+S — toggle the statistics overlay
+//! - Ctrl+Alt+Shift+S — toggle the statistics overlay (with graphs)
+//! - Ctrl+Alt+Shift+L — start/stop logging statistics to a CSV file
 //! - Ctrl+Alt+Shift+Z — toggle mouse capture (relative mode)
 //! - Ctrl+Alt+Shift+X — toggle fullscreen
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
@@ -16,7 +16,7 @@ use gpui::{
     Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     NavigationDirection, ObjectFit, ParentElement, Pixels, Point, RenderImage, ScrollDelta,
-    ScrollWheelEvent, SharedString, Styled, StyledImage, Window, div, rgb,
+    ScrollWheelEvent, Styled, StyledImage, Window, div, rgb,
 };
 use moonlight_stream::Session;
 use moonlight_stream::decoder::{DecodedFrame, FrameImage, FrameSink};
@@ -48,20 +48,9 @@ pub struct ActiveStream {
     mods: Modifiers,
     scroll_accum: f32,
     pub gamepads: Option<GamepadPoller>,
-    stats: StatsSampler,
+    pub stats: crate::stats::Stats,
 }
 
-#[derive(Default)]
-struct StatsSampler {
-    at: Option<Instant>,
-    received: u64,
-    decoded: u64,
-    presented: u64,
-    bytes: u64,
-    decode_us: u64,
-    host_latency: u64,
-    text: SharedString,
-}
 
 impl ActiveStream {
     pub fn new(
@@ -73,6 +62,7 @@ impl ActiveStream {
         stream_size: (u32, u32),
         relative_mouse: bool,
         show_stats: bool,
+        log_stats: bool,
     ) -> Self {
         let codec = match session.negotiated.video_format {
             f if f.intersects(
@@ -104,7 +94,7 @@ impl ActiveStream {
             mods: Modifiers::default(),
             scroll_accum: 0.0,
             gamepads,
-            stats: StatsSampler::default(),
+            stats: crate::stats::Stats::new(log_stats, 60),
         }
     }
 
@@ -117,69 +107,6 @@ impl ActiveStream {
             | (if m.control { host_mods::CTRL } else { 0 })
             | (if m.alt { host_mods::ALT } else { 0 })
             | (if m.platform { host_mods::META } else { 0 })
-    }
-
-    fn update_stats(&mut self) {
-        let Some(session) = &self.session else { return };
-        let now = Instant::now();
-        let s = &session.stats;
-        let (received, decoded, dropped, bytes, decode_us, host_latency) = (
-            s.frames_received.load(Relaxed),
-            s.frames_decoded.load(Relaxed),
-            s.frames_dropped.load(Relaxed),
-            s.bytes_received.load(Relaxed),
-            s.decode_time_us_total.load(Relaxed),
-            s.host_latency_100us_total.load(Relaxed),
-        );
-        let presented = self.sink.frames_presented.load(Relaxed);
-        let Some(at) = self.stats.at else {
-            self.stats = StatsSampler {
-                at: Some(now),
-                received,
-                decoded,
-                presented,
-                bytes,
-                decode_us,
-                host_latency,
-                text: "".into(),
-            };
-            return;
-        };
-        let dt = now.duration_since(at).as_secs_f64();
-        if dt < 1.0 {
-            return;
-        }
-        let d_recv = received - self.stats.received;
-        let d_dec = decoded - self.stats.decoded;
-        let per = |v: u64, n: u64| if n == 0 { 0.0 } else { v as f64 / n as f64 };
-        self.stats.text = format!(
-            "{}x{} {} · {:.0} fps in / {:.0} decoded / {:.0} shown\n{:.1} Mbps · dropped {} · host encode {:.1} ms · net+decode {:.1} ms\nRTT {} ms (±{} ms) · audio FEC-recovered {} / concealed {}",
-            self.current.as_ref().map(|f| f.width).unwrap_or(self.stream_size.0),
-            self.current.as_ref().map(|f| f.height).unwrap_or(self.stream_size.1),
-            self.codec,
-            d_recv as f64 / dt,
-            d_dec as f64 / dt,
-            (presented - self.stats.presented) as f64 / dt,
-            (bytes - self.stats.bytes) as f64 * 8.0 / dt / 1e6,
-            dropped,
-            per(host_latency - self.stats.host_latency, d_recv) / 10.0,
-            per(decode_us - self.stats.decode_us, d_dec) / 1000.0,
-            s.rtt_ms.load(Relaxed),
-            s.rtt_var_ms.load(Relaxed),
-            s.audio_recovered.load(Relaxed),
-            s.audio_concealed.load(Relaxed),
-        )
-        .into();
-        self.stats = StatsSampler {
-            at: Some(now),
-            received,
-            decoded,
-            presented,
-            bytes,
-            decode_us,
-            host_latency,
-            text: self.stats.text.clone(),
-        };
     }
 }
 
@@ -201,7 +128,9 @@ impl MoonlightApp {
         let Some(stream) = self.stream.as_mut() else {
             return div().into_any_element();
         };
-        if let Some(mut frame) = stream.sink.take() {
+        let new_frame = stream.sink.take();
+        stream.stats.on_paint(new_frame.is_some());
+        if let Some(mut frame) = new_frame {
             // NV12 / D3D11 frames become a GPU video surface (Windows, Linux).
             #[cfg(not(target_os = "macos"))]
             {
@@ -257,8 +186,11 @@ impl MoonlightApp {
             }
             stream.current = Some(frame);
         }
-        if stream.show_stats {
-            stream.update_stats();
+        if (stream.show_stats || stream.stats.logging())
+            && let Some(session) = &stream.session
+        {
+            let size = stream.current.as_ref().map(|f| (f.width, f.height)).unwrap_or(stream.stream_size);
+            stream.stats.tick(session, &stream.sink, size, stream.codec);
         }
         // Repaint every display refresh while streaming; each paint shows the newest decoded frame.
         window.request_animation_frame();
@@ -266,6 +198,7 @@ impl MoonlightApp {
         let hint_visible = stream.started.elapsed() < Duration::from_secs(4);
         let title = stream.app_title.clone();
         let stats_text = stream.show_stats.then(|| stream.stats.text.clone());
+        let graphs = stream.show_stats.then(|| stream.stats.graphs());
         let focus = stream.focus.clone();
         let frame: Option<gpui::AnyElement> = match stream.current.as_ref().map(|f| &f.image) {
             #[cfg(target_os = "macos")]
@@ -326,7 +259,7 @@ impl MoonlightApp {
                 div()
                     .absolute()
                     .top_2()
-                    .left_2()
+                    .right_2()
                     .px_3()
                     .py_2()
                     .rounded_md()
@@ -334,7 +267,8 @@ impl MoonlightApp {
                     .text_color(rgb(0xe6e6e6))
                     .text_xs()
                     .font_family("Menlo")
-                    .child(if text.is_empty() { "Collecting statistics…".into() } else { text }),
+                    .child(if text.is_empty() { "Collecting statistics…".into() } else { text })
+                    .children(graphs),
             )
         })
         .when(hint_visible, |el| {
@@ -354,7 +288,7 @@ impl MoonlightApp {
                             .bg(gpui::rgba(0x000000b0))
                             .text_color(rgb(0xe6e6e6))
                             .text_sm()
-                            .child("Ctrl+Alt+Shift+Q to disconnect · +S stats · +Z mouse capture · +X fullscreen"),
+                            .child("Ctrl+Alt+Shift+Q to disconnect · +S stats · +L log stats · +Z mouse capture · +X fullscreen"),
                     ),
             )
         })
@@ -372,10 +306,17 @@ impl MoonlightApp {
                 "s" => {
                     if let Some(s) = &mut self.stream {
                         s.show_stats = !s.show_stats;
-                        s.stats = StatsSampler::default();
                         self.settings.show_stats = s.show_stats;
                         self.save();
                     }
+                    return;
+                }
+                "l" => {
+                    if let Some(s) = &mut self.stream {
+                        let on = !s.stats.logging();
+                        s.stats.set_logging(on);
+                    }
+                    cx.notify();
                     return;
                 }
                 "z" => {

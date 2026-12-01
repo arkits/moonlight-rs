@@ -46,6 +46,10 @@ pub struct Settings {
     pub relative_mouse: bool,
     pub show_stats: bool,
     pub mute_audio: bool,
+    /// Queue one extra frame to absorb network jitter (smoother, ≤1 refresh more latency).
+    pub frame_pacing: bool,
+    /// Write per-second stream statistics to a CSV file.
+    pub log_stats: bool,
 }
 
 impl Default for Settings {
@@ -65,6 +69,8 @@ impl Default for Settings {
             relative_mouse: false,
             show_stats: false,
             mute_audio: false,
+            frame_pacing: true,
+            log_stats: false,
         }
     }
 }
@@ -90,6 +96,13 @@ impl Store {
         Self {
             path: dir.join("state.json"),
         }
+    }
+
+    /// Where per-stream statistics logs go (`…/stats/stream-<unix time>.csv`).
+    pub fn stats_dir() -> PathBuf {
+        directories::ProjectDirs::from("com", "moonlight-rs", "Moonlight")
+            .map(|d| d.data_dir().join("stats"))
+            .unwrap_or_else(|| PathBuf::from("stats"))
     }
 
     pub fn at(path: impl Into<PathBuf>) -> Self {
