@@ -49,6 +49,7 @@ const CODEC_HEVC: GUID = guid(0x790cdc88, 0x4522, 0x4d7b, [0x94, 0x25, 0xbd, 0xa
 const CODEC_AV1: GUID = guid(0x0a352289, 0x0aa7, 0x4759, [0x86, 0x2d, 0x5d, 0x15, 0xcd, 0x16, 0xd2, 0x54]);
 const PRESET_P1: GUID = guid(0xfc0a8d3e, 0x45f8, 0x4cf8, [0x80, 0xc7, 0x29, 0x88, 0x71, 0x59, 0xe, 0xbf]);
 const PROFILE_H264_HIGH: GUID = guid(0xe7cbc309, 0x4f7a, 0x4b89, [0xaf, 0x2a, 0xd5, 0x37, 0xc9, 0x2b, 0xe3, 0x10]);
+const PROFILE_HEVC_MAIN10: GUID = guid(0xfa4d2b6c, 0x3a5b, 0x411a, [0x80, 0x18, 0x0a, 0x3f, 0x5e, 0x3c, 0x9b, 0xe5]);
 const PROFILE_HEVC_MAIN: GUID = guid(0xb514c39a, 0xb55b, 0x40fa, [0x87, 0x8f, 0xf1, 0x25, 0x3b, 0x4d, 0xfd, 0xec]);
 const PROFILE_AV1_MAIN: GUID = guid(0x5f2a39f5, 0xf14e, 0x4f95, [0x9a, 0x9e, 0xb7, 0x6d, 0x56, 0x8f, 0xcf, 0x97]);
 
@@ -257,6 +258,7 @@ impl NvEncoder {
     fn initialize(&mut self, cfg: &EncoderConfig) -> anyhow::Result<()> {
         let (codec_guid, profile) = match cfg.codec {
             Codec::H264 => (CODEC_H264, PROFILE_H264_HIGH),
+            Codec::Hevc if cfg.color.hdr => (CODEC_HEVC, PROFILE_HEVC_MAIN10),
             Codec::Hevc => (CODEC_HEVC, PROFILE_HEVC_MAIN),
             Codec::Av1 => (CODEC_AV1, PROFILE_AV1_MAIN),
         };
@@ -286,6 +288,7 @@ impl NvEncoder {
         let refs = if self.rfi { 5 } else { 1 };
         let full = cfg.color.full_range as u32;
         let (prim, trc, matrix) = match cfg.color.space {
+            _ if cfg.color.hdr => (9, 16, 9), // BT.2020 + PQ (SMPTE ST 2084)
             1 => (1, 1, 1),  // BT.709
             2 => (9, 14, 9), // BT.2020
             _ => (6, 6, 6),  // SMPTE 170M (BT.601)
@@ -309,6 +312,9 @@ impl NvEncoder {
                 Codec::Hevc => {
                     let h = &mut config.encodeCodecConfig.hevcConfig;
                     h.set_repeatSPSPPS(1);
+                    if cfg.color.hdr {
+                        h.set_pixelBitDepthMinus8(2);
+                    }
                     h.idrPeriod = INFINITE_GOP;
                     h.maxNumRefFramesInDPB = refs;
                     let vui = &mut h.hevcVUIParameters;
@@ -374,7 +380,13 @@ impl NvEncoder {
             let frames = &*((*f.hw_frames_ctx).data as *const ff::AVHWFramesContext);
             frames.sw_format
         };
-        let fmt = if sw == ff::AVPixelFormat::AV_PIX_FMT_NV12 { NV_ENC_BUFFER_FORMAT_NV12 } else { NV_ENC_BUFFER_FORMAT_ARGB };
+        let fmt = match sw {
+            ff::AVPixelFormat::AV_PIX_FMT_NV12 => NV_ENC_BUFFER_FORMAT_NV12,
+            ff::AVPixelFormat::AV_PIX_FMT_P010LE => NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
+            // ddagrab's 10-bit (HDR) output.
+            ff::AVPixelFormat::AV_PIX_FMT_X2BGR10LE => NV_ENC_BUFFER_FORMAT_ABGR10,
+            _ => NV_ENC_BUFFER_FORMAT_ARGB,
+        };
         let registered = match self.registered.get(&(texture, slice)) {
             Some(&r) => r,
             None => {

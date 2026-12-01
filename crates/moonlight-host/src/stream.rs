@@ -56,6 +56,11 @@ impl StreamParams {
             encryption |= crate::rtsp::SS_ENC_AUDIO;
         }
         let channels = attr("x-nv-audio.surround.numChannels").unwrap_or(2) as u8;
+        let mut color = Colorimetry::from_csc_mode(attr("x-nv-video[0].encoderCscMode").unwrap_or(0));
+        if attr("x-nv-video[0].dynamicRangeMode").unwrap_or(0) == 1 {
+            // HDR10 is always BT.2020 + PQ, limited range.
+            color = Colorimetry { full_range: false, space: 2, hdr: true };
+        }
         Self {
             width: width & !1,
             height: height & !1,
@@ -64,7 +69,7 @@ impl StreamParams {
             packet_size: attr("x-nv-video[0].packetSize").unwrap_or(1024).clamp(256, 9000) as usize,
             min_fec_packets: attr("x-nv-vqos[0].fec.minRequiredFecPackets").unwrap_or(0) as usize,
             codec: Codec::from_bitstream_format(attr("x-nv-vqos[0].bitStreamFormat").unwrap_or(0)),
-            color: Colorimetry::from_csc_mode(attr("x-nv-video[0].encoderCscMode").unwrap_or(0)),
+            color,
             max_ref_frames: attr("x-nv-video[0].maxNumReferenceFrames").unwrap_or(0),
             audio_channels: if matches!(channels, 2 | 6 | 8) { channels } else { 2 },
             audio_high_quality: attr("x-nv-audio.surround.AudioQuality").unwrap_or(0) != 0,

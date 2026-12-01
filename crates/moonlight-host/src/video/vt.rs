@@ -86,6 +86,9 @@ unsafe extern "C" {
     static kCVImageBufferYCbCrMatrixKey: CFStringRef;
     static kCVImageBufferYCbCrMatrix_ITU_R_601_4: CFStringRef;
     static kCVImageBufferYCbCrMatrix_ITU_R_709_2: CFStringRef;
+    static kCVImageBufferYCbCrMatrix_ITU_R_2020: CFStringRef;
+    static kCVImageBufferColorPrimariesKey: CFStringRef;
+    static kCVImageBufferTransferFunctionKey: CFStringRef;
     fn CVPixelBufferPoolCreate(alloc: CFTypeRef, pool_attrs: CFDictionaryRef, pb_attrs: CFDictionaryRef, out: *mut CVPixelBufferPoolRef) -> i32;
     fn CVPixelBufferPoolCreatePixelBuffer(alloc: CFTypeRef, pool: CVPixelBufferPoolRef, out: *mut CVPixelBufferRef) -> i32;
     fn CVPixelBufferLockBaseAddress(pb: CVPixelBufferRef, flags: u64) -> i32;
@@ -325,6 +328,86 @@ impl Drop for PixelBufferPattern {
     }
 }
 
+/// `'x420'`: 10-bit biplanar 4:2:0, video range.
+pub const P010_VIDEO: u32 = u32::from_be_bytes(*b"x420");
+
+/// An HDR10 test pattern in 10-bit IOSurfaces: PQ grey bars at 100 / 203 / 400 /
+/// 1000 nits, a 0–1000 nit ramp, and a moving 1000-nit block.
+pub struct HdrPattern {
+    pool: PixelBufferPool,
+    size: (u32, u32),
+    n: u64,
+    interval: Duration,
+    next: Instant,
+}
+
+unsafe impl Send for HdrPattern {}
+
+/// Nits → 10-bit limited-range PQ luma code, stored in the high bits of a u16.
+fn pq_code(nits: f32) -> u16 {
+    let (m1, m2, c1, c2, c3) = (0.159_301_76f32, 78.84375f32, 0.835_937_5f32, 18.851_563f32, 18.6875f32);
+    let y = (nits / 10000.).clamp(0., 1.).powf(m1);
+    let e = ((c1 + c2 * y) / (1. + c3 * y)).powf(m2);
+    ((64. + e * 876.).round() as u16) << 6
+}
+
+impl HdrPattern {
+    pub fn new(width: u32, height: u32, fps: u32) -> anyhow::Result<Self> {
+        Ok(Self { pool: PixelBufferPool::new(width, height, P010_VIDEO)?, size: (width, height), n: 0, interval: Duration::from_secs_f64(1. / fps.max(1) as f64), next: Instant::now() })
+    }
+}
+
+impl Capture for HdrPattern {
+    fn next_frame(&mut self) -> anyhow::Result<Option<Frame>> {
+        crate::rt::sleep_until(self.next);
+        self.next = self.next.max(Instant::now() - self.interval) + self.interval;
+        self.n += 1;
+        let pb = self.pool.get()?;
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        unsafe {
+            CVPixelBufferLockBaseAddress(pb.as_ptr(), 0);
+            let y = CVPixelBufferGetBaseAddressOfPlane(pb.as_ptr(), 0) as *mut u16;
+            let ys = CVPixelBufferGetBytesPerRowOfPlane(pb.as_ptr(), 0) / 2;
+            let uv = CVPixelBufferGetBaseAddressOfPlane(pb.as_ptr(), 1) as *mut u16;
+            let uvs = CVPixelBufferGetBytesPerRowOfPlane(pb.as_ptr(), 1) / 2;
+            let bars = [5.0f32, 100., 203., 400., 1000.];
+            let block = (h / 5).max(8);
+            let bx = ((self.n as usize * 10) % (w.saturating_sub(block).max(1) * 2)).min(2 * w.saturating_sub(block)) as isize;
+            let bx = if bx as usize > w.saturating_sub(block) { 2 * w.saturating_sub(block) as isize - bx } else { bx } as usize;
+            for row in 0..h {
+                let line = std::slice::from_raw_parts_mut(y.add(row * ys), w);
+                for (x, px) in line.iter_mut().enumerate() {
+                    let nits = if row >= h * 2 / 3 && row < h * 2 / 3 + block && x >= bx && x < bx + block {
+                        1000.
+                    } else if row < h / 2 {
+                        bars[x * bars.len() / w]
+                    } else {
+                        x as f32 / w as f32 * 1000.
+                    };
+                    *px = pq_code(nits);
+                }
+            }
+            for row in 0..h / 2 {
+                std::slice::from_raw_parts_mut(uv.add(row * uvs), w).fill(512 << 6);
+            }
+            CVPixelBufferUnlockBaseAddress(pb.as_ptr(), 0);
+            for (key, value) in [
+                (kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020),
+            ] {
+                CVBufferSetAttachment(pb.as_ptr(), key, value as CFTypeRef, 1);
+            }
+            if let (Some(p), Some(t)) = (cv_key("kCVImageBufferColorPrimaries_ITU_R_2020"), cv_key("kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ")) {
+                CVBufferSetAttachment(pb.as_ptr(), kCVImageBufferColorPrimariesKey, p.as_concrete_TypeRef() as CFTypeRef, 1);
+                CVBufferSetAttachment(pb.as_ptr(), kCVImageBufferTransferFunctionKey, t.as_concrete_TypeRef() as CFTypeRef, 1);
+            }
+        }
+        Ok(Some(Frame::PixelBuffer(pb)))
+    }
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+}
+
 // Keep TestPattern reachable for the CPU fallback in tests.
 #[allow(dead_code)]
 fn _uses(_: &TestPattern) {}
@@ -509,6 +592,7 @@ impl VtEncoder {
         set("kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality", t.clone());
         set("kVTCompressionPropertyKey_MaximizePowerEfficiency", f.clone());
         let profile = match cfg.codec {
+            Codec::Hevc if cfg.color.hdr => "kVTProfileLevel_HEVC_Main10_AutoLevel",
             Codec::Hevc => "kVTProfileLevel_HEVC_Main_AutoLevel",
             _ => "kVTProfileLevel_H264_High_AutoLevel",
         };
@@ -516,6 +600,7 @@ impl VtEncoder {
             set("kVTCompressionPropertyKey_ProfileLevel", p.as_CFType());
         }
         let (prim, tf, matrix) = match cfg.color.space {
+            _ if cfg.color.hdr => ("kCVImageBufferColorPrimaries_ITU_R_2020", "kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ", unsafe { kCVImageBufferYCbCrMatrix_ITU_R_2020 }),
             1 => ("kCVImageBufferColorPrimaries_ITU_R_709_2", "kCVImageBufferTransferFunction_ITU_R_709_2", unsafe { kCVImageBufferYCbCrMatrix_ITU_R_709_2 }),
             _ => ("kCVImageBufferColorPrimaries_SMPTE_C", "kCVImageBufferTransferFunction_ITU_R_709_2", unsafe { kCVImageBufferYCbCrMatrix_ITU_R_601_4 }),
         };

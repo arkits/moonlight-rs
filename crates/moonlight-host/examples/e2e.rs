@@ -41,6 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let video_formats = match std::env::var("CODEC").as_deref() {
         Ok("av1") => VideoFormats::AV1_MAIN8,
         Ok("hevc") => VideoFormats::H265,
+        Ok("hdr") => VideoFormats::H265 | VideoFormats::H265_MAIN10,
         _ => VideoFormats::H264,
     };
     let config = StreamConfig {
@@ -50,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bitrate_kbps: 15_000,
         video_formats,
         audio: if std::env::var("SURROUND").is_ok() { AudioConfig::Surround51 } else { AudioConfig::Stereo },
+        hdr: std::env::var("CODEC").as_deref() == Ok("hdr"),
         ..StreamConfig::default()
     };
     let session_url = rt.block_on(http.launch(LaunchVerb::Launch, app.id, &config, info.is_nvidia_software, 1))?;
@@ -115,6 +117,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let f = last.ok_or("no frame decoded")?;
     println!("last frame {}x{}", f.width, f.height);
+    #[cfg(target_os = "macos")]
+    if let FrameImage::PixelBuffer(pb) = &f.image {
+        let fmt = pb.to_cv_pixel_buffer().get_pixel_format();
+        println!("decoded pixel format '{}'", String::from_utf8_lossy(&fmt.to_be_bytes()));
+    }
     if let Some(path) = std::env::var_os("DUMP") {
         match &f.image {
             #[cfg(target_os = "macos")]

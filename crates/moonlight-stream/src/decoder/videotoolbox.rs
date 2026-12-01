@@ -160,6 +160,8 @@ unsafe extern "C" {
 
 /// `kCVPixelFormatType_420YpCbCr8BiPlanarFullRange` ('420f')
 const PIXEL_FORMAT_NV12_FULL: i32 = 0x3432_3066;
+/// `'x420'`: 10-bit biplanar 4:2:0, video range (HDR10 / Main10 output).
+const PIXEL_FORMAT_P010_VIDEO: i32 = i32::from_be_bytes(*b"x420");
 
 struct CallbackCtx {
     sink: Arc<FrameSink>,
@@ -205,11 +207,12 @@ pub fn supported_formats() -> VideoFormats {
     if unsafe { VTIsHardwareDecodeSupported(AVC1) } != 0 {
         f |= VideoFormats::H264;
     }
+    // Hardware HEVC / AV1 decoders on Macs that have them all handle Main10 too.
     if unsafe { VTIsHardwareDecodeSupported(HVC1) } != 0 {
-        f |= VideoFormats::H265;
+        f |= VideoFormats::H265 | VideoFormats::H265_MAIN10;
     }
     if unsafe { VTIsHardwareDecodeSupported(AV01) } != 0 {
-        f |= VideoFormats::AV1_MAIN8;
+        f |= VideoFormats::AV1_MAIN8 | VideoFormats::AV1_MAIN10;
     }
     // Software H.264 always works.
     f | VideoFormats::H264
@@ -226,6 +229,8 @@ pub struct VideoToolboxDecoder {
     sink: Arc<FrameSink>,
     ctx: Box<CallbackCtx>,
     codec: Codec,
+    /// 10-bit stream: decode into 10-bit buffers so HDR survives to the renderer.
+    ten_bit: bool,
     session: VTDecompressionSessionRef,
     format: CMFormatDescriptionRef,
     param_sets: Vec<Vec<u8>>,
@@ -241,6 +246,7 @@ impl VideoToolboxDecoder {
             ctx: Box::new(CallbackCtx { sink: sink.clone() }),
             sink,
             codec: Codec::H264,
+            ten_bit: false,
             session: std::ptr::null_mut(),
             format: std::ptr::null_mut(),
             param_sets: Vec::new(),
@@ -327,7 +333,7 @@ impl VideoToolboxDecoder {
             CFDictionary::from_CFType_pairs(&[
                 (
                     CFString::wrap_under_get_rule(kCVPixelBufferPixelFormatTypeKey),
-                    CFNumber::from(PIXEL_FORMAT_NV12_FULL).as_CFType(),
+                    CFNumber::from(if self.ten_bit { PIXEL_FORMAT_P010_VIDEO } else { PIXEL_FORMAT_NV12_FULL }).as_CFType(),
                 ),
                 (
                     CFString::wrap_under_get_rule(kCVPixelBufferIOSurfacePropertiesKey),
@@ -523,7 +529,8 @@ impl VideoDecoder for VideoToolboxDecoder {
         } else {
             Codec::H264
         };
-        tracing::info!(?format, width, height, fps, "video decoder setup");
+        self.ten_bit = format.intersects(VideoFormats::MASK_10BIT);
+        tracing::info!(?format, width, height, fps, ten_bit = self.ten_bit, "video decoder setup");
         Ok(())
     }
 

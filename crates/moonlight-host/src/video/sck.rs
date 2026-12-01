@@ -120,15 +120,23 @@ impl ScreenCaptureKit {
 
         // 2. Configure: stream-sized NV12 at the client's frame rate.
         let filter = unsafe { SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new()) };
-        let config = unsafe { SCStreamConfiguration::new() };
+        // HDR: Apple's HDR capture preset (10-bit, BT.2100 PQ) on macOS 15+.
+        let hdr = color.hdr && objc2::available!(macos = 15.0);
+        let config = if hdr {
+            unsafe { SCStreamConfiguration::streamConfigurationWithPreset(objc2_screen_capture_kit::SCStreamConfigurationPreset::CaptureHDRStreamLocalDisplay) }
+        } else {
+            unsafe { SCStreamConfiguration::new() }
+        };
         unsafe {
             config.setWidth(width as usize);
             config.setHeight(height as usize);
-            config.setPixelFormat(if color.full_range { NV12_FULL } else { NV12_VIDEO });
+            if !hdr {
+                config.setPixelFormat(if color.full_range { NV12_FULL } else { NV12_VIDEO });
+            }
             config.setMinimumFrameInterval(CMTime { value: 1, timescale: fps.max(1) as i32, flags: CMTimeFlags::Valid, epoch: 0 });
             config.setQueueDepth(5);
             config.setShowsCursor(true);
-            if let Some(m) = cg_matrix(color.space) {
+            if !hdr && let Some(m) = cg_matrix(color.space) {
                 config.setColorMatrix(m);
             }
         }

@@ -55,6 +55,10 @@ pub fn probe() -> anyhow::Result<Capabilities> {
     }
     let rfi = rfi_supported();
     tracing::info!(rfi, "reference frame invalidation");
+    if hdr_supported() {
+        scm |= Scm::HEVC_MAIN10;
+        tracing::info!("HDR (HEVC Main10) available");
+    }
     Ok(Capabilities { encoders, codec_support: scm.bits(), rfi })
 }
 
@@ -77,6 +81,21 @@ pub async fn serve(host: Arc<Host>) -> anyhow::Result<()> {
         r = api => r??,
     }
     Ok(())
+}
+
+/// Can we capture and encode HDR10 (HEVC Main10, PQ)?
+pub fn hdr_supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::video::encoder::{Colorimetry, EncoderConfig};
+        let cfg = EncoderConfig { codec: Codec::Hevc, width: 1280, height: 720, fps: 60, bitrate_kbps: 10_000, color: Colorimetry { full_range: false, space: 2, hdr: true }, max_ref_frames: 1 };
+        return video::vt::VtEncoder::open(cfg).is_ok();
+    }
+    // Windows: desktop duplication delivers HDR (10-bit PQ) frames to NVENC.
+    #[cfg(target_os = "windows")]
+    return video::nvenc::probe_rfi();
+    #[allow(unreachable_code)]
+    false
 }
 
 /// Can the encoder recover from loss without a keyframe? (VideoToolbox LTR on macOS.)

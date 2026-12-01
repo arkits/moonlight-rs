@@ -1,7 +1,8 @@
 # Vendored, patched gpui crates
 
-Copies of `gpui-unofficial`, `gpui-wgpu-gpui-unofficial` and
-`gpui-windows-gpui-unofficial` 1.14.2 (Apache-2.0), wired in via
+Copies of `gpui-unofficial`, `gpui-wgpu-gpui-unofficial`,
+`gpui-windows-gpui-unofficial` and `gpui-macos-gpui-unofficial` 1.14.2
+(Apache-2.0), wired in via
 `[patch.crates-io]` in the workspace `Cargo.toml`. Changes (search for
 "moonlight-rs patch"):
 
@@ -16,6 +17,15 @@ Copies of `gpui-unofficial`, `gpui-wgpu-gpui-unofficial` and
   an NV12 surface pipeline (`surface_vertex` / `surface_fragment` in
   `shaders.hlsl`) that samples decoder textures in place (zero-copy) or
   uploads CPU planes.
+
+- **gpui-macos**: video surfaces accept 8- and 10-bit biplanar YCbCr
+  (`420f`/`420v`/`xf20`/`x420`) and convert using the buffer's colour
+  attachments (BT.601/709/2020 matrix, full/video range). PQ and HLG surfaces
+  switch the layer to extended dynamic range (RGBA16Float, extended sRGB,
+  `wantsExtendedDynamicRangeContent`) and are tone-mapped into the screen's
+  EDR headroom; it switches back when no HDR surface is visible.
+- **nv-codec-headers**: `nvEncodeAPI.h` from FFmpeg's nv-codec-headers
+  n12.0.16.1 (MIT), used to generate NVENC bindings for the host.
 
 Status: type-checked for Linux and Windows (`scripts/*-check.sh`); not yet
 exercised on real Windows/Linux GPUs. `cargo run -p moonlight-app --example

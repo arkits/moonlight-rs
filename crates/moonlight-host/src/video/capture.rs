@@ -328,6 +328,10 @@ impl Drop for ScreenCapture {
 pub fn open(kind: &str, display: Option<&str>, width: u32, height: u32, fps: u32, color: super::encoder::Colorimetry) -> anyhow::Result<Box<dyn Capture>> {
     if kind == "test" {
         #[cfg(target_os = "macos")]
+        if color.hdr {
+            return Ok(Box::new(super::vt::HdrPattern::new(width, height, fps)?));
+        }
+        #[cfg(target_os = "macos")]
         if std::env::var_os("MOONLIGHT_HOST_CPU_FRAMES").is_none() {
             // Same IOSurface path ScreenCaptureKit uses, so VideoToolbox gets zero-copy input.
             return Ok(Box::new(super::vt::PixelBufferPattern::new(width, height, fps)?));
@@ -344,6 +348,14 @@ pub fn open(kind: &str, display: Option<&str>, width: u32, height: u32, fps: u32
     #[cfg(target_os = "windows")]
     if display.is_none_or(|d| d.parse::<u32>().is_ok()) {
         let output = display.and_then(|d| d.parse::<u32>().ok()).unwrap_or(0);
+        // HDR: 10-bit duplication (BT.2100 PQ when Windows HDR is on), straight to NVENC.
+        if color.hdr {
+            let desc = format!("ddagrab=output_idx={output}:framerate={fps}:draw_mouse=1:output_fmt=10bit");
+            match FilterCapture::open(&desc) {
+                Ok(c) => return Ok(Box::new(c)),
+                Err(e) => tracing::warn!("{desc}: {e:#}; falling back to SDR capture"),
+            }
+        }
         // GPU path first: duplication + scale/convert on the GPU, NV12 straight to the encoder.
         for desc in [
             format!("ddagrab=output_idx={output}:framerate={fps}:draw_mouse=1,scale_d3d11=width={width}:height={height}:format=nv12"),

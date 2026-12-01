@@ -96,3 +96,4 @@ debug = "line-tables-only"
 gpui-unofficial = { path = "third_party/gpui-unofficial" }
 gpui-wgpu-gpui-unofficial = { path = "third_party/gpui-wgpu-gpui-unofficial" }
 gpui-windows-gpui-unofficial = { path = "third_party/gpui-windows-gpui-unofficial" }
+gpui-macos-gpui-unofficial = { path = "third_party/gpui-macos-gpui-unofficial" }

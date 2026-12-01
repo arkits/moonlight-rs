@@ -2415,8 +2415,6 @@ dependencies = [
 [[package]]
 name = "gpui-macos-gpui-unofficial"
 version = "1.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccafad1e9e9d0dbccef2e7dc065abeb971ca251cd1eb10c938db8580f9dced87"
 dependencies = [
  "accesskit",
  "accesskit_macos",

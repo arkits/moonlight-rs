@@ -664,7 +664,22 @@ impl MoonlightApp {
         if video_formats.is_empty() {
             video_formats = moonlight_client::common::stream_config::VideoFormats::H264;
         }
-        // HDR (10-bit) needs a P010 render path; not yet supported by the NV12 surface renderer.
+        // HDR: offer 10-bit formats (the renderer shows PQ/HLG with EDR on capable displays).
+        use moonlight_client::common::stream_config::VideoFormats as Vf;
+        if s.hdr {
+            video_formats |= (Vf::H265_MAIN10 | Vf::AV1_MAIN10) & decoder_formats() & {
+                let mut want = Vf::empty();
+                if s.video_formats.contains(Vf::H265) {
+                    want |= Vf::H265_MAIN10;
+                }
+                if s.video_formats.contains(Vf::AV1_MAIN8) {
+                    want |= Vf::AV1_MAIN10;
+                }
+                want
+            };
+        } else {
+            video_formats &= !Vf::MASK_10BIT;
+        }
         StreamConfig {
             width: s.width,
             height: s.height,

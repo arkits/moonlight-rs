@@ -47,11 +47,13 @@ impl Codec {
 pub struct Colorimetry {
     pub full_range: bool,
     pub space: u32,
+    /// HDR10: BT.2020 primaries/matrix with the PQ transfer, 10-bit.
+    pub hdr: bool,
 }
 
 impl Colorimetry {
     pub fn from_csc_mode(mode: u32) -> Self {
-        Self { full_range: mode & 1 != 0, space: mode >> 1 }
+        Self { full_range: mode & 1 != 0, space: mode >> 1, hdr: false }
     }
     fn sws_cs(self) -> c_int {
         match self.space {
@@ -493,7 +495,7 @@ pub fn probe() -> Vec<(Codec, String)> {
     unsafe { ff::av_log_set_level(ff::AV_LOG_FATAL as c_int) };
     let mut found = Vec::new();
     for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
-        let cfg = EncoderConfig { codec, width: 1280, height: 720, fps: 60, bitrate_kbps: 10_000, color: Colorimetry { full_range: false, space: 0 }, max_ref_frames: 1 };
+        let cfg = EncoderConfig { codec, width: 1280, height: 720, fps: 60, bitrate_kbps: 10_000, color: Colorimetry { full_range: false, space: 0, hdr: false }, max_ref_frames: 1 };
         if let Ok(mut enc) = Encoder::open(cfg) {
             // Opening isn't proof (some hardware encoders fail on the first frame).
             let mut pattern = crate::video::capture::TestPattern::new(1280, 720);

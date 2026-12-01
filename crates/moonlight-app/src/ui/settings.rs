@@ -25,6 +25,7 @@ const TOGGLES: &[(&str, &[Toggle])] = &[
         &[
             ("Full screen", "Enter full screen when a stream starts.", |s| s.fullscreen, |s| s.fullscreen = !s.fullscreen),
             ("V-Sync", "Off: frames go to the display without waiting for vertical sync (lowest latency in full screen, may tear).", |s| s.vsync, |s| s.vsync = !s.vsync),
+            ("HDR (10-bit)", "Stream HDR games and desktops in 10-bit HEVC/AV1. Shown with extended dynamic range on XDR/HDR displays, tone-mapped elsewhere.", |s| s.hdr, |s| s.hdr = !s.hdr),
             ("Frame pacing", "Hold one extra frame so jittery networks don't drop frames. Adds at most one refresh of latency.", |s| s.frame_pacing, |s| s.frame_pacing = !s.frame_pacing),
             ("Pause AirDrop while streaming", "macOS: stops AWDL from taking the Wi-Fi radio off-channel (~100 ms stalls). Asks for your password.", |s| s.pause_awdl, |s| s.pause_awdl = !s.pause_awdl),
             ("Optimize game settings", "Let the host adjust supported games to the stream resolution.", |s| s.optimize_game_settings, |s| s.optimize_game_settings = !s.optimize_game_settings),

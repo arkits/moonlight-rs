@@ -78,12 +78,18 @@ machines are sans-IO and tested end-to-end against each other, including the wro
    blocking paced UDP sends, real-time thread priorities; X11 text input; virtual gamepads on
    Windows (ViGEmBus, with rumble) and macOS (IOHIDUserDevice, entitlement required)
 
+10. ✅ Client redesign (glass, glow, motion, controller navigation), menu bar + in-stream
+    toolbar, auto-reconnect, learned auto bitrate, AWDL pause, CSV stats with network/decoder/
+    host gap metrics; host desktop app; per-display Desktop apps; direct NVENC with RFI; HDR10
+    end to end (gpui EDR surfaces, VideoToolbox / NVENC Main10, HDR mode message); CI
+
 ## TODO
 
-- **HDR / 10-bit**: P010 render path in the client; Main10 / AV1 10-bit encode with HDR
-  metadata (`0x010e` HDR mode message, SS_HDR_METADATA) and HDR capture in the host
-  (ScreenCaptureKit `kCVPixelFormatType_420YpCbCr10BiPlanarFullRange`, DXGI FP16 duplication).
-- Reference frame invalidation for NVENC / AMF / x264 (needs their native APIs; FFmpeg doesn't
-  expose `nvEncInvalidateRefFrames` or `x264_encoder_invalidate_reference`).
-- Linux zero-copy capture (KMS / PipeWire DMA-BUF → VAAPI / NVENC) and VAAPI encoding.
-- Rumble from uinput pads on Linux (`EV_FF` upload handling) and from the macOS HID pad.
+- HDR verification on real hardware: Windows HDR desktop → NVENC Main10 (untested), and HDR on
+  Windows/Linux clients (the FFmpeg decode path is 8-bit).
+- Reference frame invalidation for AMF / QSV / x264 (needs their native APIs).
+- Linux zero-copy capture (KMS / PipeWire DMA-BUF) and VAAPI encoding.
+- Rumble from uinput pads on Linux and from the macOS HID pad (which itself needs Apple's
+  virtual-HID entitlement).
+- X11 text input: the first off-layout Latin-1 character (e.g. é) is occasionally reported as
+  NoSymbol by some clients right after the keycode remap.

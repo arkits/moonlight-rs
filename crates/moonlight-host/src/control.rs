@@ -22,6 +22,17 @@ const PTYPE_START_A: u16 = 0x0305;
 const PTYPE_INPUT: u16 = 0x0206;
 const PTYPE_TERMINATION: u16 = 0x0109;
 const PTYPE_RUMBLE: u16 = 0x010b;
+const PTYPE_HDR_MODE: u16 = 0x010e;
+
+/// `enabled` + `SS_HDR_METADATA` (BT.2020 mastering display, 1000-nit peak).
+fn hdr_mode_payload(enabled: bool) -> Vec<u8> {
+    let mut p = vec![enabled as u8];
+    // Primaries R, G, B and white point in 0.00002 units, then luminance values.
+    for v in [35400u16, 14600, 8500, 39850, 6550, 2300, 15635, 16450, 1000, 1, 1000, 400, 1000] {
+        p.extend_from_slice(&v.to_le_bytes());
+    }
+    p
+}
 const PTYPE_ENCRYPTED: u16 = 0x0001;
 /// `0x80030023`: the host ended the session normally.
 pub const TERM_GRACEFUL: u32 = 0x8003_0023;
@@ -157,6 +168,11 @@ pub fn run(sock: UdpSocket, launch: LaunchSession, params: StreamParams, shared:
                     tracing::info!(addr = ?p.address(), data, "control stream connected");
                     p.set_timeout(2, 10_000, 10_000);
                     peer = Some(p.id());
+                    if params.color.hdr {
+                        let msg = framer.seal(PTYPE_HDR_MODE, &hdr_mode_payload(true));
+                        let _ = p.send(0, &enet::Packet::reliable(msg.as_slice()));
+                        tracing::info!("HDR stream: sent HDR mode to the client");
+                    }
                 }
                 enet::Event::Disconnect { peer: p, .. } => {
                     if peer == Some(p.id()) {
