@@ -3,6 +3,7 @@
 mod app;
 mod gamepad;
 mod keymap;
+mod menu;
 mod model;
 mod platform;
 mod rt;
@@ -42,6 +43,7 @@ fn main() {
         .with_assets(gpuikit::assets())
         .run(|cx: &mut App| {
             gpuikit::init(cx);
+            menu::install(cx);
             let window = cx
                 .open_window(
                     WindowOptions {

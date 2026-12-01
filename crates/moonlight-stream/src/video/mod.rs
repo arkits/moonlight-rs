@@ -63,6 +63,13 @@ pub struct VideoStats {
     pub audio_packets: AtomicU64,
     pub audio_recovered: AtomicU64,
     pub audio_concealed: AtomicU64,
+    /// Longest silence between any two video packets (µs) since last read —
+    /// a network stall (Wi-Fi scans, AWDL) shows up here first.
+    pub packet_gap_max_us: AtomicU64,
+    /// Longest gap between two completed frames (µs) since last read.
+    pub frame_gap_max_us: AtomicU64,
+    /// Longest single `decode()` call (µs) since last read.
+    pub decode_max_us: AtomicU64,
 }
 
 pub struct VideoStream {
@@ -170,6 +177,8 @@ fn recv_loop(
     let mut got_data = false;
     let mut got_frame = false;
     let mut last_idr_request = std::time::Instant::now() - Duration::from_secs(1);
+    let mut last_packet: Option<std::time::Instant> = None;
+    let mut last_frame: Option<std::time::Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
         let mut buf = queue.take_buffer();
@@ -230,6 +239,10 @@ fn recv_loop(
         };
         buf.truncate(n);
         got_data = true;
+        let now = std::time::Instant::now();
+        if let Some(prev) = last_packet.replace(now) {
+            stats.packet_gap_max_us.fetch_max(now.duration_since(prev).as_micros() as u64, Ordering::Relaxed);
+        }
         if sim_loss > 0 && rand::random::<u32>() % 100 < sim_loss {
             queue.recycle(buf);
             continue;
@@ -239,6 +252,9 @@ fn recv_loop(
         let AddResult::Frame(frame) = queue.add_packet(buf) else {
             continue;
         };
+        if let Some(prev) = last_frame.replace(now) {
+            stats.frame_gap_max_us.fetch_max(now.duration_since(prev).as_micros() as u64, Ordering::Relaxed);
+        }
         let lost = std::mem::take(&mut queue.lost_frame_pending);
         stats
             .packets_recovered
@@ -317,7 +333,9 @@ fn decode_loop(
             let _ = std::fs::write(format!("{dir}/au{dumped}.bin"), &au.data);
             dumped += 1;
         }
+        let started = std::time::Instant::now();
         let ok = decoder.decode(&au);
+        stats.decode_max_us.fetch_max(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         if ok {
             stats.frames_decoded.fetch_add(1, Ordering::Relaxed);
             stats.decode_time_us_total.fetch_add(

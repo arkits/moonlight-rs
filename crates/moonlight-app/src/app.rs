@@ -58,6 +58,8 @@ pub struct MoonlightApp {
     pub(crate) screen: Screen,
     pub(crate) modal: Option<Modal>,
     pub(crate) banner: Option<Banner>,
+    /// Focus target for the non-stream screens, so menu actions always have a dispatch path.
+    pub(crate) root_focus: gpui::FocusHandle,
     pub(crate) address_input: Entity<InputState>,
     /// Pairing handshakes still in flight, host uuid → PIN. Sunshine keeps a
     /// pending request per client for 5 minutes and rejects new ones with 409,
@@ -98,6 +100,7 @@ impl MoonlightApp {
             screen: Screen::Hosts,
             modal: None,
             banner: None,
+            root_focus: cx.focus_handle(),
             address_input,
             pending_pairs: Default::default(),
             stream: None,
@@ -874,6 +877,32 @@ impl MoonlightApp {
         }
         self.poll_host(&uuid, cx);
         cx.notify();
+    }
+
+    /// Window-scoped handlers for the menu / shortcut / toolbar actions.
+    pub(crate) fn with_actions(el: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        use crate::menu::*;
+        use gpui::InteractiveElement;
+        el.on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+            if this.stream.is_none() {
+                this.screen = Screen::Settings;
+                cx.notify();
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ShowHosts, _, cx| {
+            if this.stream.is_none() {
+                this.screen = Screen::Hosts;
+                cx.notify();
+            }
+        }))
+        .on_action(cx.listener(|this, _: &Disconnect, window, cx| this.end_stream(None, window, cx)))
+        .on_action(cx.listener(|this, _: &DisconnectAndQuitApp, window, cx| this.disconnect_and_quit(window, cx)))
+        .on_action(cx.listener(|this, _: &ToggleStats, _, cx| this.toggle_stats(cx)))
+        .on_action(cx.listener(|this, _: &ToggleStatsLog, _, cx| this.toggle_stats_log(cx)))
+        .on_action(cx.listener(|this, _: &ToggleMouseCapture, _, cx| this.toggle_mouse_capture(cx)))
+        .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
+        .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
+        .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
     }
 
     pub(crate) fn quit_app(&mut self, uuid: &str, cx: &mut Context<Self>) {

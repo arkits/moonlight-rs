@@ -126,9 +126,13 @@ moonlight-qt also pairs and streams from it.
 
 ## While streaming
 
+Move the pointer to the top edge for a toolbar (Disconnect, Quit app, Stats, Log, Capture
+mouse, Full screen). Every command is also in the **Stream** menu, with its shortcut:
+
 | Shortcut | Action |
 |---|---|
 | Ctrl+Alt+Shift+Q | Disconnect (app keeps running on the host) |
+| Ctrl+Alt+Shift+E | Disconnect and quit the app on the host |
 | Ctrl+Alt+Shift+S | Statistics overlay (top right, with frame-time / bitrate / RTT / fps graphs) |
 | Ctrl+Alt+Shift+L | Start/stop logging statistics to `stats/stream-<time>.csv` in the app data dir |
 | Ctrl+Alt+Shift+Z | Toggle mouse capture (relative mode) |

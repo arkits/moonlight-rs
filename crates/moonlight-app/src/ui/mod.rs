@@ -28,7 +28,12 @@ impl Render for MoonlightApp {
             Screen::Stream => div().into_any_element(),
         };
 
-        div()
+        use gpui::InteractiveElement;
+        if window.focused(cx).is_none() {
+            window.focus(&self.root_focus, cx);
+        }
+        Self::with_actions(div().id("root"), cx)
+            .track_focus(&self.root_focus)
             .size_full()
             .flex()
             .flex_col()

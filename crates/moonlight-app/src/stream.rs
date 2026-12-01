@@ -2,6 +2,7 @@
 //!
 //! Shortcuts (same as moonlight-qt):
 //! - Ctrl+Alt+Shift+Q — disconnect (the app keeps running on the host)
+//! - Ctrl+Alt+Shift+E — disconnect and quit the app on the host
 //! - Ctrl+Alt+Shift+S — toggle the statistics overlay (with graphs)
 //! - Ctrl+Alt+Shift+L — start/stop logging statistics to a CSV file
 //! - Ctrl+Alt+Shift+Z — toggle mouse capture (relative mode)
@@ -49,6 +50,8 @@ pub struct ActiveStream {
     scroll_accum: f32,
     pub gamepads: Option<GamepadPoller>,
     pub stats: crate::stats::Stats,
+    /// The toolbar stays visible until this instant (mouse near the top edge).
+    toolbar_until: Instant,
 }
 
 
@@ -95,6 +98,8 @@ impl ActiveStream {
             scroll_accum: 0.0,
             gamepads,
             stats: crate::stats::Stats::new(log_stats, 60),
+            // Shown for the first few seconds so people learn it's there.
+            toolbar_until: Instant::now() + Duration::from_secs(4),
         }
     }
 
@@ -109,6 +114,9 @@ impl ActiveStream {
             | (if m.platform { host_mods::META } else { 0 })
     }
 }
+
+/// Height of the strip along the top edge that reveals the toolbar.
+const TOOLBAR_ZONE: f32 = 72.0;
 
 /// Where the video lands inside `viewport` (letterboxed, aspect preserved).
 fn video_rect(viewport: gpui::Size<Pixels>, stream: (u32, u32)) -> (f32, f32, f32, f32) {
@@ -196,6 +204,8 @@ impl MoonlightApp {
         window.request_animation_frame();
 
         let hint_visible = stream.started.elapsed() < Duration::from_secs(4);
+        let toolbar_visible = Instant::now() < stream.toolbar_until;
+        let (stats_on, logging, captured) = (stream.show_stats, stream.stats.logging(), stream.relative_mouse);
         let title = stream.app_title.clone();
         let stats_text = stream.show_stats.then(|| stream.stats.text.clone());
         let graphs = stream.show_stats.then(|| stream.stats.graphs());
@@ -224,8 +234,7 @@ impl MoonlightApp {
             _ => None,
         };
 
-        let mut root = div()
-            .id("stream")
+        let mut root = Self::with_actions(div().id("stream"), cx)
             .size_full()
             .relative()
             .bg(rgb(0x000000))
@@ -271,6 +280,7 @@ impl MoonlightApp {
                     .children(graphs),
             )
         })
+        .when(toolbar_visible, |el| el.child(Self::toolbar(stats_on, logging, captured, window.is_fullscreen(), cx)))
         .when(hint_visible, |el| {
             el.child(
                 div()
@@ -288,50 +298,98 @@ impl MoonlightApp {
                             .bg(gpui::rgba(0x000000b0))
                             .text_color(rgb(0xe6e6e6))
                             .text_sm()
-                            .child("Ctrl+Alt+Shift+Q to disconnect · +S stats · +L log stats · +Z mouse capture · +X fullscreen"),
+                            .child("Move the pointer to the top for controls · Ctrl+Alt+Shift+Q disconnects · +Z releases the mouse"),
                     ),
             )
         })
         .into_any_element()
     }
 
-    fn stream_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Controls shown along the top edge while streaming.
+    fn toolbar(stats_on: bool, logging: bool, captured: bool, fullscreen: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::menu::*;
+        let button = |id: &'static str, label: &'static str, active: bool, danger: bool, action: Box<dyn gpui::Action>, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_sm()
+                .text_color(rgb(if danger { 0xfca5a5 } else { 0xe6e6e6 }))
+                .bg(if active { gpui::rgba(0xffffff30) } else { gpui::rgba(0x00000000) })
+                .hover(|s| s.bg(gpui::rgba(0xffffff22)))
+                // Swallow the clicks so they don't reach the host.
+                .on_mouse_down(MouseButton::Left, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.dispatch_action(action.boxed_clone(), cx);
+                }))
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(label)
+        };
+        div().absolute().top_2().left_0().right_0().flex().justify_center().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded_lg()
+                .bg(gpui::rgba(0x000000c8))
+                .border_1()
+                .border_color(gpui::rgba(0xffffff20))
+                .font_family(".SystemUIFont")
+                .child(button("tb-disconnect", "Disconnect", false, false, Box::new(Disconnect), cx))
+                .child(button("tb-quit", "Quit app", false, true, Box::new(DisconnectAndQuitApp), cx))
+                .child(div().w(gpui::px(1.)).h(gpui::px(16.)).bg(gpui::rgba(0xffffff30)))
+                .child(button("tb-stats", "Stats", stats_on, false, Box::new(ToggleStats), cx))
+                .child(button("tb-log", "Log", logging, false, Box::new(ToggleStatsLog), cx))
+                .child(button("tb-mouse", "Capture mouse", captured, false, Box::new(ToggleMouseCapture), cx))
+                .child(button("tb-full", if fullscreen { "Exit full screen" } else { "Full screen" }, false, false, Box::new(ToggleFullscreen), cx)),
+        )
+    }
+
+    pub(crate) fn toggle_stats(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.stream {
+            s.show_stats = !s.show_stats;
+            self.settings.show_stats = s.show_stats;
+            self.save();
+        } else {
+            self.settings.show_stats = !self.settings.show_stats;
+            self.save();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_stats_log(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.stream {
+            let on = !s.stats.logging();
+            s.stats.set_logging(on);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_mouse_capture(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.stream {
+            s.relative_mouse = !s.relative_mouse;
+            platform::set_mouse_captured(s.relative_mouse);
+            platform::set_cursor_hidden(s.relative_mouse);
+        }
+        cx.notify();
+    }
+
+    /// Leave the stream and quit the app on the host.
+    pub(crate) fn disconnect_and_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(uuid) = self.stream.as_ref().map(|s| s.uuid.clone()) else { return };
+        self.end_stream(None, window, cx);
+        self.quit_app(&uuid, cx);
+    }
+
+    fn stream_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let m = ev.keystroke.modifiers;
+        // Ctrl+Alt+Shift+… are our shortcuts (dispatched as actions); never forward them.
         if m.control && m.alt && m.shift {
-            match ev.keystroke.key.as_str() {
-                "q" => {
-                    self.end_stream(None, window, cx);
-                    return;
-                }
-                "s" => {
-                    if let Some(s) = &mut self.stream {
-                        s.show_stats = !s.show_stats;
-                        self.settings.show_stats = s.show_stats;
-                        self.save();
-                    }
-                    return;
-                }
-                "l" => {
-                    if let Some(s) = &mut self.stream {
-                        let on = !s.stats.logging();
-                        s.stats.set_logging(on);
-                    }
-                    cx.notify();
-                    return;
-                }
-                "z" => {
-                    if let Some(s) = &mut self.stream {
-                        s.relative_mouse = !s.relative_mouse;
-                        platform::set_mouse_captured(s.relative_mouse);
-                    }
-                    return;
-                }
-                "x" => {
-                    window.toggle_fullscreen();
-                    return;
-                }
-                _ => {}
-            }
+            return;
         }
         let Some(s) = &self.stream else { return };
         if let (Some(input), Some(vk)) = (s.input(), vk_for_key(&ev.keystroke.key)) {
@@ -377,7 +435,11 @@ impl MoonlightApp {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
-        let Some(s) = &self.stream else { return };
+        let Some(s) = &mut self.stream else { return };
+        let near_top = f32::from(ev.position.y) < TOOLBAR_ZONE;
+        if near_top && !(s.relative_mouse && platform::is_mouse_captured()) {
+            s.toolbar_until = Instant::now() + Duration::from_millis(2500);
+        }
         let Some(input) = s.input() else { return };
         if s.relative_mouse && platform::is_mouse_captured() {
             let (dx, dy) = platform::last_mouse_delta();
@@ -394,7 +456,8 @@ impl MoonlightApp {
             platform::set_cursor_hidden(false);
             return;
         }
-        platform::set_cursor_hidden(true);
+        // Keep our cursor visible over the toolbar so its buttons can be aimed at.
+        platform::set_cursor_hidden(!near_top);
         let (sw, sh) = s.stream_size;
         let hx = (px_ / w * sw as f32) as i16;
         let hy = (py_ / h * sh as f32) as i16;
