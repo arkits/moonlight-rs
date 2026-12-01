@@ -25,6 +25,14 @@ pub struct SavedHost {
     pub server_cert_pem: Option<String>,
     #[serde(default)]
     pub is_nvidia_software: bool,
+    /// "Auto" bitrate multiplier learned from past sessions with this host
+    /// (lowered after lossy streams, raised back after clean ones).
+    #[serde(default = "one")]
+    pub bitrate_scale: f32,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +178,7 @@ mod tests {
             https_port: Some(47984),
             server_cert_pem: None,
             is_nvidia_software: false,
+            bitrate_scale: 1.0,
         });
         store.save(&state).unwrap();
         assert_eq!(store.load().unwrap().hosts[0].uuid, "abc");

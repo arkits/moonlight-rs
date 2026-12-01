@@ -141,6 +141,13 @@ impl MoonlightApp {
         let Some(stream) = self.stream.as_mut() else {
             return div().into_any_element();
         };
+        if stream.gamepads.as_ref().is_some_and(|g| g.quit_combo.swap(false, std::sync::atomic::Ordering::Relaxed)) {
+            self.end_stream(None, window, cx);
+            return div().into_any_element();
+        }
+        let Some(stream) = self.stream.as_mut() else {
+            return div().into_any_element();
+        };
         let new_frame = stream.sink.take();
         stream.stats.on_paint(new_frame.is_some());
         if let Some(mut frame) = new_frame {

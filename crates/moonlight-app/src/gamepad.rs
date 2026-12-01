@@ -27,6 +27,8 @@ enum Command {
 
 pub struct GamepadPoller {
     stop: Arc<AtomicBool>,
+    /// Set when someone holds Start + Back + LB + RB (moonlight-qt's "quit stream" combo).
+    pub quit_combo: Arc<AtomicBool>,
     tx: Sender<Command>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -34,15 +36,16 @@ pub struct GamepadPoller {
 impl GamepadPoller {
     pub fn start(input: InputSender) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let quit_combo = Arc::new(AtomicBool::new(false));
         let (tx, rx) = crossbeam_channel::unbounded();
         let thread = {
-            let stop = stop.clone();
+            let (stop, quit) = (stop.clone(), quit_combo.clone());
             std::thread::Builder::new()
                 .name("ml-gamepad".into())
-                .spawn(move || run(input, rx, &stop))
+                .spawn(move || run(input, rx, &stop, &quit))
                 .ok()
         };
-        Self { stop, tx, thread }
+        Self { stop, quit_combo, tx, thread }
     }
 
     /// Host rumble request (`controller` = GameStream slot).
@@ -151,7 +154,10 @@ fn read_state(pad: *mut SDL_Gamepad) -> GamepadState {
     }
 }
 
-fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool) {
+/// Start + Back + LB + RB.
+const QUIT_COMBO: u32 = buttons::START | buttons::BACK | buttons::LB | buttons::RB;
+
+fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool, quit: &AtomicBool) {
     unsafe {
         // We never create SDL windows, so SDL must not wait for "focus" to report input.
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, c"1".as_ptr());
@@ -258,6 +264,13 @@ fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool) {
                 let Some(pad) = pad else { continue };
                 let s = read_state(pad.handle);
                 if s != pad.state {
+                    if s.buttons & QUIT_COMBO == QUIT_COMBO {
+                        quit.store(true, Ordering::Relaxed);
+                        // Release everything on the host instead of leaving buttons held.
+                        input.controller(slot as u8, m, &GamepadState::default());
+                        pad.state = s;
+                        continue;
+                    }
                     pad.state = s;
                     input.controller(slot as u8, m, &s);
                 }

@@ -171,7 +171,11 @@ pub fn start(host: Arc<Host>, launch: LaunchSession, params: StreamParams) -> an
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(f);
 
     {
-        let (shared, launch, params, opts) = (shared.clone(), launch.clone(), params.clone(), host.options.clone());
+        let (shared, launch, params, mut opts) = (shared.clone(), launch.clone(), params.clone(), host.options.clone());
+        // The app picks the display unless --display overrides it.
+        if opts.display.is_none() {
+            opts.display = host.apps().into_iter().find(|a| a.id == launch.app_id).and_then(|a| a.display);
+        }
         threads.push(spawn("host-video", Box::new(move || crate::video::run(video_sock, launch, params, opts, shared)))?);
     }
     {

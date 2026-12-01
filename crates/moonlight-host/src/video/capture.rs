@@ -335,18 +335,19 @@ pub fn open(kind: &str, display: Option<&str>, width: u32, height: u32, fps: u32
         return Ok(Box::new(PacedPattern::new(width, height, fps)));
     }
     #[cfg(target_os = "macos")]
-    if display.is_none() {
-        match super::sck::ScreenCaptureKit::open(width, height, fps, color) {
+    if display.is_none_or(|d| d.parse::<u32>().is_ok()) {
+        match super::sck::ScreenCaptureKit::open(width, height, fps, color, display.and_then(|d| d.parse().ok())) {
             Ok(c) => return Ok(Box::new(c)),
             Err(e) => tracing::warn!("ScreenCaptureKit unavailable ({e:#}); falling back to AVFoundation"),
         }
     }
     #[cfg(target_os = "windows")]
-    if display.is_none() {
+    if display.is_none_or(|d| d.parse::<u32>().is_ok()) {
+        let output = display.and_then(|d| d.parse::<u32>().ok()).unwrap_or(0);
         // GPU path first: duplication + scale/convert on the GPU, NV12 straight to the encoder.
         for desc in [
-            format!("ddagrab=output_idx=0:framerate={fps}:draw_mouse=1,scale_d3d11=width={width}:height={height}:format=nv12"),
-            format!("ddagrab=output_idx=0:framerate={fps}:draw_mouse=1"),
+            format!("ddagrab=output_idx={output}:framerate={fps}:draw_mouse=1,scale_d3d11=width={width}:height={height}:format=nv12"),
+            format!("ddagrab=output_idx={output}:framerate={fps}:draw_mouse=1"),
         ] {
             match FilterCapture::open(&desc) {
                 Ok(c) => return Ok(Box::new(c)),

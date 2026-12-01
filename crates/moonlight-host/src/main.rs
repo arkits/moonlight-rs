@@ -9,6 +9,7 @@
 
 mod audio;
 mod control;
+mod displays;
 mod host;
 mod http;
 mod input;

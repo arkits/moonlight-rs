@@ -241,7 +241,7 @@ fn serverinfo(host: &Host, local: Option<SocketAddr>, paired: bool) -> (u16, Str
 }
 
 fn applist(host: &Host) -> (u16, String) {
-    let apps = host.state.lock().unwrap().apps.clone();
+    let apps = host.apps();
     let mut body = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<root status_code=\"200\">");
     for app in apps {
         body.push_str(&format!("<App><IsHdrSupported>0</IsHdrSupported><AppTitle>{}</AppTitle><ID>{}</ID></App>", xml_escape(&app.title), app.id));
@@ -341,7 +341,7 @@ fn launch(host: &Arc<Host>, q: &HashMap<String, String>, local: Option<SocketAdd
     if !resume && current != 0 && current != app_id {
         return error(400, "An app is already running on this host");
     }
-    if !host.state.lock().unwrap().apps.iter().any(|a| a.id == app_id) {
+    if !host.apps().iter().any(|a| a.id == app_id) {
         return error(404, "No such app");
     }
     let Some(rikey) = q.get("rikey").and_then(|k| hex::decode(k).ok()).and_then(|k| <[u8; 16]>::try_from(k).ok()) else {

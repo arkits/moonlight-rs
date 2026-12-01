@@ -46,6 +46,8 @@ pub struct Host {
     pub state: Mutex<HostState>,
     pub state_path: PathBuf,
     pub options: Options,
+    /// Displays found at startup; each beyond the main one is offered as an extra Desktop app.
+    pub displays: Vec<crate::displays::Display>,
     /// Codecs we can encode (`ServerCodecModeSupport` bits).
     pub codec_support: u32,
     /// The encoder can recover from loss without keyframes (reference frame invalidation).
@@ -74,6 +76,7 @@ impl Host {
             options,
             codec_support,
             rfi,
+            displays: crate::displays::list(),
             pairing: Mutex::new(HashMap::new()),
             pin_tx,
             launch: Mutex::new(None),
@@ -107,6 +110,21 @@ impl Host {
         let _ = s.save(&self.state_path);
     }
 
+    /// Configured apps plus one "Desktop N" per extra display.
+    pub fn apps(&self) -> Vec<crate::state::AppEntry> {
+        let mut apps = self.state.lock().unwrap().apps.clone();
+        let base = crate::state::default_apps()[0].id;
+        for (i, d) in self.displays.iter().enumerate().filter(|(_, d)| !d.main) {
+            apps.push(crate::state::AppEntry {
+                id: base + 1 + i as u32,
+                title: format!("Desktop {} ({}×{})", i + 1, d.width, d.height),
+                command: None,
+                display: Some(d.id.clone()),
+            });
+        }
+        apps
+    }
+
     /// App id currently streaming (0 = none).
     pub fn current_app(&self) -> u32 {
         self.launch.lock().unwrap().as_ref().map(|l| l.app_id).unwrap_or(0)
@@ -134,7 +152,7 @@ impl Host {
 
     /// Start the app's command, if it has one.
     pub fn start_app(&self, app_id: u32) -> anyhow::Result<()> {
-        let command = self.state.lock().unwrap().apps.iter().find(|a| a.id == app_id).and_then(|a| a.command.clone());
+        let command = self.apps().into_iter().find(|a| a.id == app_id).and_then(|a| a.command);
         let Some(command) = command else { return Ok(()) };
         #[cfg(windows)]
         let child = std::process::Command::new("cmd").args(["/C", &command]).spawn()?;

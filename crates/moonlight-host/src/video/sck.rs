@@ -98,7 +98,7 @@ fn cg_matrix(space: u32) -> Option<&'static objc2_core_foundation::CFString> {
 }
 
 impl ScreenCaptureKit {
-    pub fn open(width: u32, height: u32, fps: u32, color: Colorimetry) -> anyhow::Result<Self> {
+    pub fn open(width: u32, height: u32, fps: u32, color: Colorimetry, display_id: Option<u32>) -> anyhow::Result<Self> {
         // 1. Find the main display (this is where the permission check happens).
         let (ctx, crx) = crossbeam_channel::bounded(1);
         let block = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
@@ -112,7 +112,10 @@ impl ScreenCaptureKit {
             .map_err(|e| anyhow::anyhow!("{e} (grant Screen Recording permission to the host process)"))?
             .0;
         let displays = unsafe { content.displays() };
-        let display = displays.firstObject().ok_or_else(|| anyhow::anyhow!("no displays"))?;
+        let display = match display_id {
+            Some(id) => displays.iter().find(|d| unsafe { d.displayID() } == id).ok_or_else(|| anyhow::anyhow!("display {id} not found"))?,
+            None => displays.firstObject().ok_or_else(|| anyhow::anyhow!("no displays"))?,
+        };
         let (dw, dh) = unsafe { (display.width(), display.height()) };
 
         // 2. Configure: stream-sized NV12 at the client's frame rate.

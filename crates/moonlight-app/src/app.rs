@@ -23,6 +23,8 @@ use moonlight_stream::decoder::FrameSink;
 use moonlight_stream::{Session, SessionEvent, SessionParams, TerminationReason};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// Automatic resume attempts after the connection drops.
+const MAX_RECONNECTS: u32 = 3;
 
 /// Keyboard / controller navigation input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +74,9 @@ pub struct MoonlightApp {
     pub(crate) banner: Option<Banner>,
     /// Focus target for the non-stream screens, so menu actions always have a dispatch path.
     pub(crate) root_focus: gpui::FocusHandle,
+    /// The last app launched (for automatic reconnects) and how many we've tried.
+    last_launch: Option<(String, HostApp)>,
+    reconnects: u32,
     /// Focused card on the hosts / apps grid (keyboard + controller navigation).
     pub(crate) nav: usize,
     /// Show the focus ring (after the first keyboard/controller input).
@@ -122,6 +127,8 @@ impl MoonlightApp {
             modal: None,
             banner: None,
             root_focus: cx.focus_handle(),
+            last_launch: None,
+            reconnects: 0,
             nav: 0,
             nav_active: false,
             grid_cols: 1,
@@ -327,6 +334,7 @@ impl MoonlightApp {
                     https_port: None,
                     server_cert_pem: None,
                     is_nvidia_software: false,
+                    bitrate_scale: 1.0,
                 }));
                 self.hosts.last_mut().unwrap()
             }
@@ -648,8 +656,9 @@ impl MoonlightApp {
         .detach();
     }
 
-    pub(crate) fn stream_config(&self) -> StreamConfig {
+    pub(crate) fn stream_config(&self, uuid: &str) -> StreamConfig {
         let s = &self.settings;
+        let scale = self.host(uuid).map(|h| h.saved.bitrate_scale).unwrap_or(1.0).clamp(0.3, 1.0);
         // Only offer codecs the local decoder can actually handle.
         let mut video_formats = s.video_formats & decoder_formats();
         if video_formats.is_empty() {
@@ -660,9 +669,8 @@ impl MoonlightApp {
             width: s.width,
             height: s.height,
             fps: s.fps,
-            bitrate_kbps: s
-                .bitrate_kbps
-                .unwrap_or_else(|| StreamConfig::default_bitrate(s.width, s.height, s.fps)),
+            // "Auto" = the default for the mode, scaled by what this network has sustained.
+            bitrate_kbps: s.bitrate_kbps.unwrap_or_else(|| (StreamConfig::default_bitrate(s.width, s.height, s.fps) as f32 * scale) as u32),
             audio: s.audio,
             video_formats,
             hdr: s.hdr,
@@ -700,7 +708,8 @@ impl MoonlightApp {
             return;
         };
         let Some(address) = address else { return };
-        let config = self.stream_config();
+        let config = self.stream_config(uuid);
+        self.last_launch = Some((uuid.to_owned(), app.clone()));
         let mute_audio = self.settings.mute_audio;
         let verb_label = if verb == LaunchVerb::Resume {
             "Resuming"
@@ -915,23 +924,73 @@ impl MoonlightApp {
         if stream.entered_fullscreen && window.is_fullscreen() {
             window.toggle_fullscreen();
         }
+        let ran_for = stream.started.elapsed();
         if let Some(session) = stream.session.take() {
+            self.learn_bitrate(&stream.uuid, &session, ran_for);
             // Joining the stream threads can take ~100 ms; keep it off the UI thread.
             std::thread::spawn(move || session.stop());
+        }
+        if ran_for > Duration::from_secs(30) {
+            self.reconnects = 0;
         }
         self._stream_events = None;
         let uuid = stream.uuid.clone();
         self.screen = Screen::Apps { uuid: uuid.clone() };
+        let reconnect = matches!(reason, Some(TerminationReason::ConnectionLost)) && self.reconnects < MAX_RECONNECTS;
         match reason {
             None | Some(TerminationReason::Graceful) => {
                 if let Some(r) = reason {
                     self.info(r.to_string(), cx);
                 }
             }
+            Some(_) if reconnect => {
+                self.reconnects += 1;
+                self.info(format!("Connection lost — reconnecting ({}/{MAX_RECONNECTS})…", self.reconnects), cx);
+            }
             Some(r) => self.error(r.to_string(), cx),
         }
         self.poll_host(&uuid, cx);
+        if reconnect && let Some((uuid, app)) = self.last_launch.clone() {
+            // Give the network a moment, then resume the same app.
+            let delay = Duration::from_millis(1500 * self.reconnects as u64);
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                this.update_in(cx, |this, window, cx| {
+                    if this.stream.is_none() && this.modal.is_none() {
+                        this.launch(&uuid, app, window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
         cx.notify();
+    }
+
+    /// Adjust this host's "Auto" bitrate from how the session went.
+    fn learn_bitrate(&mut self, uuid: &str, session: &Session, ran_for: Duration) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.settings.bitrate_kbps.is_some() || ran_for < Duration::from_secs(20) {
+            return;
+        }
+        let s = &session.stats;
+        let frames = s.frames_received.load(Relaxed).max(1);
+        let bad = s.frames_lost.load(Relaxed) + s.idr_requests.load(Relaxed);
+        let loss = bad as f64 / frames as f64;
+        let Some(host) = self.host_mut(uuid) else { return };
+        let old = host.saved.bitrate_scale;
+        let new = if loss > 0.01 {
+            (old * 0.85).max(0.3)
+        } else if loss < 0.001 && ran_for > Duration::from_secs(120) {
+            (old * 1.1).min(1.0)
+        } else {
+            old
+        };
+        if (new - old).abs() > f32::EPSILON {
+            tracing::info!(host = uuid, loss, old, new, "auto bitrate adjusted");
+            host.saved.bitrate_scale = new;
+            self.save();
+        }
     }
 
     /// Start controller navigation for the library (idempotent; off while streaming).

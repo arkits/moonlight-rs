@@ -19,6 +19,9 @@ pub struct AppEntry {
     /// Command to run on launch (killed on quit). `None` = just stream the desktop.
     #[serde(default)]
     pub command: Option<String>,
+    /// Display to capture (macOS display ID / Windows output index); `None` = main display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,7 +36,7 @@ pub struct HostState {
 }
 
 pub fn default_apps() -> Vec<AppEntry> {
-    vec![AppEntry { id: 881448767, title: "Desktop".into(), command: None }]
+    vec![AppEntry { id: 881448767, title: "Desktop".into(), command: None, display: None }]
 }
 
 /// `$MOONLIGHT_HOST_STATE`, else the platform config dir.
