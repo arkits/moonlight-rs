@@ -37,6 +37,13 @@ fn split_av1(data: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
+fn in_virtual_machine() -> bool {
+    std::process::Command::new("sysctl")
+        .args(["-n", "kern.hv_vmm_present"])
+        .output()
+        .is_ok_and(|o| o.stdout.trim_ascii() == b"1")
+}
+
 fn run(format: VideoFormats, aus: Vec<Vec<u8>>) {
     let sink = Arc::new(FrameSink::default());
     let mut dec = VideoToolboxDecoder::new(sink.clone());
@@ -82,6 +89,12 @@ fn decodes_hevc() {
 fn decodes_av1() {
     if !supported_formats().contains(VideoFormats::AV1_MAIN8) {
         eprintln!("no AV1 hardware decoder; skipping");
+        return;
+    }
+    // GitHub's macOS runners are VMs whose paravirtualized GPU reports AV1
+    // hardware decode but then fails every frame.
+    if in_virtual_machine() {
+        eprintln!("AV1 decode is unreliable in a VM; skipping");
         return;
     }
     let data = include_bytes!("fixtures/av1.obu");
