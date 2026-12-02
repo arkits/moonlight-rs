@@ -83,8 +83,50 @@ machines are sans-IO and tested end-to-end against each other, including the wro
     host gap metrics; host desktop app; per-display Desktop apps; direct NVENC with RFI; HDR10
     end to end (gpui EDR surfaces, VideoToolbox / NVENC Main10, HDR mode message); CI
 
+11. ✅ Benchmarks (`moonlight-bench`, `scripts/bench.sh`) and the transport work they drove:
+    vectorised Reed-Solomon (NEON / AVX2 / SSSE3), a packetizer that builds packets and parity
+    in one buffer, a lazy vectorised start-code scan, video sends on their own thread, and a
+    VideoToolbox fallback from low-latency to standard mode when the frame rate needs it
+
+### Where the time goes
+
+Measured on an M3 Pro with `scripts/bench.sh` (loopback, HEVC, noise source):
+
+| | before | after |
+|---|---|---|
+| Packetize + FEC, 4K60 frame at 80 Mbps | 4.3 ms | 0.10 ms |
+| Packetize + FEC, 1 MB keyframe | 49 ms | 0.84 ms |
+| Client reassembly, same 4K60 frame (5 % loss) | 0.12 ms (0.87 ms) | 0.010 ms (0.038 ms) |
+| 4K60 stream: frame rate, capture → decoded | 34 fps, 29.5 ms | 60 fps, 17.9 ms |
+| 1080p120 stream: frame rate, capture → decoded | 104 fps, 9.0 ms | 119 fps, 7.5 ms |
+| 1440p60 at 80 Mbps: capture → decoded | 16.3 ms | 15.1 ms |
+
+What is left is almost all hardware: the encoder takes 9 ms (1080p), 14 ms (1440p) or 16 ms
+(4K, standard mode) per frame, however it is configured, and the paced send spreads a large
+frame over about 2 ms (80 % of 1 Gbps, as Sunshine does). Packetizing and reassembly now cost
+about 1 % of a core on the host and 0.1 % on the client at 4K120 / 150 Mbps; the UDP syscalls
+cost more than that.
+
 ## TODO
 
+- Host video encryption (`SS_ENC_VIDEO`): the host advertises control and audio encryption
+  only, so video is sent in the clear even to clients that ask for it.
+- Input the protocol has but neither side implements: touch and pen events, controller motion
+  sensors, touchpad, battery state, DualSense LEDs and adaptive triggers.
+- Batched UDP I/O: `sendmmsg` / UDP GSO on the Linux host and `recvmmsg` on Linux clients
+  (macOS has no public equivalent). One syscall per packet is now the largest CPU cost in the
+  transport.
+- Frames beyond four FEC blocks (about 1.2 MB at 20 % parity) are sent without parity, and a
+  block over 1023 packets overflows the header field; both only happen on extreme keyframes.
+- VideoToolbox: the low-latency → standard fallback is one-way and gives up LTR recovery.
+  Submitting frames without waiting for each one does not help; the encoder does not
+  overlap them (`pipelined_throughput` in `vt.rs` measures this).
+
+- The AVX2 Reed-Solomon kernel is compiled and has a test (`x86_kernels_match_scalar`) but has
+  only run where CI runs it; Rosetta offers SSSE3 at most. Benchmark numbers exist for Apple
+  silicon only.
+- Benchmark caveats: loopback p99s and frame-interval error vary run to run, and `host-video`
+  CPU is not comparable across the send-thread change (sends moved to `host-video-send`).
 - HDR verification on real hardware: Windows HDR desktop → NVENC Main10 (untested), and HDR on
   Windows/Linux clients (the FFmpeg decode path is 8-bit).
 - Reference frame invalidation for AMF / QSV / x264 (needs their native APIs).

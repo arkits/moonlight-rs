@@ -1,7 +1,7 @@
 //! `moonlight-host`: a GameStream / Sunshine-compatible streaming host.
 //!
 //! ```text
-//! moonlight-host [--name NAME] [--capture screen|test] [--display DEV]
+//! moonlight-host [--name NAME] [--capture screen|test|noise] [--display DEV]
 //!                [--audio default|silence|tone|DEVICE] [--pin NNNN]
 //! moonlight-host pin NNNN        # enter a pairing PIN into a running host
 //! moonlight-host unpair-all      # forget every paired client
@@ -13,7 +13,7 @@ use moonlight_common::DEFAULT_HTTP_PORT;
 use moonlight_host::{Host, Options, state};
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "usage: moonlight-host [--name NAME] [--capture screen|test] [--display DEVICE] [--audio default|silence|tone|DEVICE] [--pin NNNN]
+const USAGE: &str = "usage: moonlight-host [--name NAME] [--capture screen|test|noise] [--display DEVICE] [--audio default|silence|tone|DEVICE] [--pin NNNN]
        moonlight-host pin NNNN
        moonlight-host unpair-all";
 
@@ -54,8 +54,8 @@ fn main() -> anyhow::Result<()> {
             _ => anyhow::bail!("unknown argument {arg}\n{USAGE}"),
         }
     }
-    if !matches!(opts.capture.as_str(), "screen" | "test") {
-        anyhow::bail!("--capture must be 'screen' or 'test'");
+    if !matches!(opts.capture.as_str(), "screen" | "test" | "noise") {
+        anyhow::bail!("--capture must be 'screen', 'test' or 'noise'");
     }
 
     let caps = moonlight_host::probe()?;

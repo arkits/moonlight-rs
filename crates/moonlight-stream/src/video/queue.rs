@@ -333,15 +333,15 @@ impl VideoQueue {
         }
         let shard_len = self.shard_len;
         let present: Vec<bool> = self.slots.iter().map(Option::is_some).collect();
+        let pool = &mut self.pool;
         let mut shards: Vec<Vec<u8>> = self
             .slots
             .iter_mut()
-            .map(|s| match s.take() {
-                Some(mut p) => {
-                    p.resize(shard_len, 0);
-                    p
-                }
-                None => vec![0u8; shard_len],
+            .map(|s| {
+                // Missing shards only need a buffer of the right size.
+                let mut p = s.take().or_else(|| pool.pop()).unwrap_or_default();
+                p.resize(shard_len, 0);
+                p
             })
             .collect();
         if let Err(e) = fec::decode(&mut shards, &present, ds, ps) {

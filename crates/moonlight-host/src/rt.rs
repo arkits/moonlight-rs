@@ -64,6 +64,13 @@ pub fn init_timer_resolution() {
 /// Sleep until `deadline` with sub-millisecond accuracy: OS sleep for the bulk,
 /// then yield-spin the last stretch.
 pub fn sleep_until(deadline: Instant) {
+    // How early the OS sleep ends, leaving the rest to the spin. Measured on the
+    // loopback benchmark: macOS and Linux wake well within 150 µs at this thread
+    // priority, and a larger margin only burns CPU (the 5 ms audio clock spent 14 %
+    // of a core spinning at 700 µs). Windows timers are coarser even at 1 ms resolution.
+    #[cfg(not(windows))]
+    const SPIN: Duration = Duration::from_micros(150);
+    #[cfg(windows)]
     const SPIN: Duration = Duration::from_micros(700);
     loop {
         let now = Instant::now();

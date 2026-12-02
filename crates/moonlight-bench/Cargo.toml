@@ -1,0 +1,22 @@
+[package]
+name = "moonlight-bench"
+description = "Local performance benchmarks: transport micro-benchmarks and an in-process host → client loopback stream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "moonlight-bench"
+path = "src/main.rs"
+
+[dependencies]
+moonlight-common.workspace = true
+moonlight-client.workspace = true
+moonlight-stream.workspace = true
+moonlight-host = { path = "../moonlight-host" }
+tokio.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tracing-subscriber.workspace = true

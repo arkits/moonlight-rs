@@ -264,36 +264,36 @@ impl Depacketizer {
     }
 }
 
+/// Offsets of the byte after each `00 00 01` start code, found lazily. Encoded
+/// video has few zero bytes, so the vectorised search skips through it quickly.
+fn nal_starts(data: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    memchr::memmem::find_iter(data, &[0u8, 0, 1]).map(|i| i + 3)
+}
+
 /// Iterate NAL unit payloads (without start codes) of an Annex-B stream.
 pub fn nal_units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= data.len() {
-        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-            starts.push(i + 3);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    let ends: Vec<usize> = starts
-        .iter()
-        .skip(1)
-        .map(|&s| {
-            // Strip the start code (3 or 4 bytes) and any zero padding before it.
-            let mut e = s - 3;
-            while e > 0 && data[e - 1] == 0 {
-                e -= 1;
+    let mut starts = nal_starts(data);
+    let mut current = starts.next();
+    std::iter::from_fn(move || {
+        loop {
+            let start = current?;
+            current = starts.next();
+            let end = match current {
+                // Strip the next start code (3 or 4 bytes) and any zero padding before it.
+                Some(next) => {
+                    let mut e = next - 3;
+                    while e > start && data[e - 1] == 0 {
+                        e -= 1;
+                    }
+                    e
+                }
+                None => data.len(),
+            };
+            if end > start {
+                return Some(&data[start..end]);
             }
-            e
-        })
-        .chain(std::iter::once(data.len()))
-        .collect();
-    starts
-        .into_iter()
-        .zip(ends)
-        .filter(|(s, e)| e > s)
-        .map(move |(s, e)| &data[s..e])
+        }
+    })
 }
 
 pub fn is_hevc(format: VideoFormats) -> bool {
@@ -319,14 +319,26 @@ fn contains_parameter_sets(data: &[u8], format: VideoFormats) -> bool {
         return crate::video::av1::obus(data)
             .any(|o| o.obu_type == crate::video::av1::OBU_SEQUENCE_HEADER);
     }
+    // Only the NAL headers matter, and parameter sets come before the picture, so
+    // stop at the first slice instead of scanning the whole frame for its end.
     let hevc = is_hevc(format);
-    nal_units(data).take(4).any(|nal| {
+    for start in nal_starts(data).take(4) {
+        let Some(&header) = data.get(start) else { break };
         if hevc {
-            matches!((nal[0] >> 1) & 0x3F, 32..=34)
+            match (header >> 1) & 0x3F {
+                32..=34 => return true,
+                0..=31 => return false,
+                _ => {}
+            }
         } else {
-            matches!(nal[0] & 0x1F, 5 | 7)
+            match header & 0x1F {
+                5 | 7 => return true,
+                1..=4 => return false,
+                _ => {}
+            }
         }
-    })
+    }
+    false
 }
 
 #[cfg(test)]
@@ -442,5 +454,57 @@ mod tests {
             vec![&[0x67, 1, 2][..], &[0x68, 3][..], &[0x65, 9, 9][..]]
         );
         assert!(contains_parameter_sets(&data, VideoFormats::H264));
+    }
+
+    /// The original eager scanner, as the reference for the lazy one.
+    fn nal_units_reference(data: &[u8]) -> Vec<&[u8]> {
+        let mut starts = Vec::new();
+        let mut i = 0;
+        while i + 3 <= data.len() {
+            if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+                starts.push(i + 3);
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        let ends: Vec<usize> = starts
+            .iter()
+            .skip(1)
+            .map(|&s| {
+                let mut e = s - 3;
+                while e > 0 && data[e - 1] == 0 {
+                    e -= 1;
+                }
+                e
+            })
+            .chain(std::iter::once(data.len()))
+            .collect();
+        starts.into_iter().zip(ends).filter(|(s, e)| e > s).map(|(s, e)| &data[s..e]).collect()
+    }
+
+    #[test]
+    fn lazy_nal_scan_matches_the_reference() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+        for round in 0..2000 {
+            // Mostly zeros and ones, so start codes, padding and empty NALs are common.
+            let len = rng.gen_range(0..200);
+            let data: Vec<u8> = (0..len).map(|_| if rng.gen_bool(0.7) { rng.gen_range(0..2) } else { rng.r#gen() }).collect();
+            assert_eq!(nal_units(&data).collect::<Vec<_>>(), nal_units_reference(&data), "round {round}: {data:?}");
+        }
+    }
+
+    #[test]
+    fn finds_parameter_sets_without_scanning_past_the_first_slice() {
+        let h264 = |types: &[u8]| types.iter().flat_map(|t| [0, 0, 0, 1, *t, 0xFF, 0xFF]).collect::<Vec<u8>>();
+        assert!(contains_parameter_sets(&h264(&[0x09, 0x67, 0x68, 0x65]), VideoFormats::H264), "AUD, SPS, PPS, IDR");
+        assert!(contains_parameter_sets(&h264(&[0x65]), VideoFormats::H264), "bare IDR slice");
+        assert!(!contains_parameter_sets(&h264(&[0x09, 0x06, 0x41, 0x41]), VideoFormats::H264), "AUD, SEI, P slices");
+        assert!(!contains_parameter_sets(&h264(&[0x41, 0x67]), VideoFormats::H264), "nothing counts after a slice");
+        assert!(!contains_parameter_sets(&[0, 0, 1], VideoFormats::H264), "start code at the very end");
+        let hevc = |types: &[u8]| types.iter().flat_map(|t| [0, 0, 0, 1, t << 1, 1, 0xFF]).collect::<Vec<u8>>();
+        assert!(contains_parameter_sets(&hevc(&[35, 32, 33, 34, 19]), VideoFormats::H265), "AUD, VPS, SPS, PPS, IDR");
+        assert!(!contains_parameter_sets(&hevc(&[35, 39, 1]), VideoFormats::H265), "AUD, SEI, P slice");
     }
 }

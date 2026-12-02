@@ -66,6 +66,7 @@ dependencies, but a release build has more headroom at high frame rates.
 | `moonlight-app` | Client desktop app (gpui) |
 | `moonlight-host` | Host library + CLI: NvHTTP and pairing, RTSP, control, capture → encode → FEC packetizer, audio, input injection, mDNS |
 | `moonlight-host-app` | Host desktop app (gpui + gpuikit) |
+| `moonlight-bench` | Performance benchmarks: transport micro-benchmarks and an in-process host → client loopback stream |
 | `third_party/` | Patched gpui crates for video surfaces and HDR, plus NVENC headers. See [third_party/README.md](third_party/README.md) |
 
 ## Client
@@ -140,7 +141,7 @@ moonlight-host unpair-all                        # forget every client
 
 | Option | |
 |---|---|
-| `--capture screen\|test` | Screen capture, or a test pattern sized to the client |
+| `--capture screen\|test\|noise` | Screen capture, a test pattern sized to the client, or the pattern with a strip of noise (incompressible, so the encoder uses its whole bitrate; for benchmarks) |
 | `--display DEV` | Capture device override, e.g. `"Capture screen 1"` (macOS AVFoundation) or `:1` (X11) |
 | `--audio default\|silence\|tone\|NAME` | `default` is the system mix on Windows (WASAPI loopback) and silence elsewhere; `NAME` picks any input device whose name contains it (BlackHole, a PulseAudio monitor, …) |
 | `--name NAME` | Name shown to clients (defaults to the hostname) |
@@ -171,8 +172,13 @@ PIN it shows into the host terminal or the desktop app.
   and NVENC (10-bit desktop duplication). The host sends the HDR mode and metadata to the
   client.
 
-While streaming, the host logs `video fps=… encode_ms=… send_ms=… mbps=… keyframes=…
-recoveries=…` every 5 s. Check that line first when a stream stutters.
+While streaming, the host logs `video fps=… encode_ms=… packetize_ms=… send_ms=… mbps=…
+keyframes=… recoveries=…` every 5 s. Check that line first when a stream stutters.
+
+VideoToolbox's low-latency mode (the one with long-term references) takes longer per frame
+than its standard mode. If it can't keep up with the frame rate (4K60 or 1080p120 on an
+M3 Pro), the host switches to standard mode mid-stream and logs a warning; loss is then
+repaired with keyframes.
 
 ### Input
 
@@ -211,6 +217,28 @@ cargo run -p moonlight-client --example probe          # HTTP API and box-art ch
 cargo run -p moonlight-app --example gamepads          # list controllers and test rumble
 cargo run -p moonlight-app --example video_surface     # colour bars through the patched gpui surface
 ```
+
+### Benchmarks
+
+```sh
+scripts/bench.sh run base          # micro-benchmarks + five loopback streams, saved as "base"
+# …change something…
+scripts/bench.sh run try
+scripts/bench.sh compare base try  # per-metric change, + better / - worse
+```
+
+`moonlight-bench micro` times the transport on synthetic frames: the host's packetizer and
+Reed-Solomon parity, and the client's reassembly with and without loss. It is deterministic
+enough to show small changes.
+
+`moonlight-bench e2e` runs the real host and client in one process over loopback: the noise
+test source → hardware encoder → FEC → UDP → reassembly → decoder (`--decoder null` for the
+transport alone, `--decoder hw` for the platform decoder). Both ends share a clock, so it
+reports capture → decoded latency per frame, frame pacing, and CPU time per thread. It needs
+the GameStream ports free, so stop any running host first. Loopback numbers have run-to-run
+noise of a few percent, and more in the p99s; interleave runs before trusting a small change.
+
+Results are saved to `target/bench/`.
 
 CI (`.github/workflows/ci.yml`) builds and tests on macOS, tests on Linux in Docker, runs the
 Xvfb host end-to-end test, and cross-checks Windows.

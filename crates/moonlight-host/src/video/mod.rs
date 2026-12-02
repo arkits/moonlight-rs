@@ -11,7 +11,7 @@ pub mod sck;
 pub mod vt;
 
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -117,6 +117,8 @@ fn capture_loop(opts: &Options, params: &StreamParams, shared: &Shared, tx: Send
 struct Timing {
     frames: u64,
     encode: Duration,
+    /// Part of `encode` spent splitting frames into packets and computing FEC.
+    packetize: Duration,
     send: Duration,
     bytes: usize,
     keyframes: u32,
@@ -132,7 +134,7 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
             _ => anyhow::bail!("no frames from the capture"),
         }
     };
-    let mut encoder = encoder::open_for(
+    let encoder = encoder::open_for(
         EncoderConfig {
             codec: params.codec,
             width: params.width,
@@ -147,10 +149,60 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
     let (cw, ch) = first.size();
     tracing::info!(encoder = %encoder.name(), capture = format!("{cw}x{ch}"), stream = format!("{}x{}", params.width, params.height), fps = params.fps, kbps = params.bitrate_kbps, rfi = encoder.supports_rfi(), "video encoding");
 
-    let mut packetizer = Packetizer::new(params.packet_size, FEC_PERCENTAGE, params.min_fec_packets);
-    let packets_per_ms = (PACING_BYTES_PER_MS / packetizer.blocksize()).max(1);
-    let epoch = Instant::now();
-    let mut packets = Vec::new();
+    let packetizer = Packetizer::new(params.packet_size, FEC_PERCENTAGE, params.min_fec_packets);
+    let blocksize = packetizer.blocksize();
+    // Sending is paced, so a large frame takes a couple of milliseconds to leave. It
+    // happens on its own thread: the next frame is already encoding meanwhile, which
+    // is what lets the stream hold its frame rate when encode time + send time
+    // exceeds the frame interval.
+    let (send_tx, send_rx) = crossbeam_channel::bounded::<Vec<u8>>(2);
+    let (spare_tx, spare_rx) = crossbeam_channel::bounded::<Vec<u8>>(4);
+    let send_nanos = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        std::thread::Builder::new().name("host-video-send".into()).spawn_scoped(scope, || {
+            crate::rt::set_thread_priority(crate::rt::Priority::High);
+            send_loop(sock, peer, blocksize, send_rx, spare_tx, &send_nanos);
+        })?;
+        // Dropping `send_tx` when this returns ends the send thread.
+        encode_loop(encoder, packetizer, shared, frames, first, (cw, ch), send_tx, spare_rx, &send_nanos)
+    })
+}
+
+/// Send each frame's packets, at most `PACING_BYTES_PER_MS` per millisecond.
+fn send_loop(sock: &UdpSocket, peer: &Mutex<SocketAddr>, blocksize: usize, frames: Receiver<Vec<u8>>, spare: Sender<Vec<u8>>, nanos: &AtomicU64) {
+    let packets_per_ms = (PACING_BYTES_PER_MS / blocksize).max(1);
+    for packets in frames {
+        let started = Instant::now();
+        let to = *peer.lock().unwrap();
+        for (i, p) in packets.chunks_exact(blocksize).enumerate() {
+            if i > 0 && i % 32 == 0 {
+                crate::rt::sleep_until(started + Duration::from_micros((i * 1000 / packets_per_ms) as u64));
+            }
+            if let Err(e) = sock.send_to(p, to) {
+                tracing::debug!("video send: {e}");
+            }
+        }
+        nanos.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        // Hand the buffer back for the next frame.
+        let _ = spare.try_send(packets);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_loop(
+    mut encoder: Box<dyn encoder::VideoEncoder>,
+    mut packetizer: Packetizer,
+    shared: &Shared,
+    frames: Receiver<Frame>,
+    first: Frame,
+    (cw, ch): (u32, u32),
+    send: Sender<Vec<u8>>,
+    spare: Receiver<Vec<u8>>,
+    send_nanos: &AtomicU64,
+) -> anyhow::Result<()> {
+    // RTP timestamps count from the stream start, so tools sharing our clock (the
+    // benchmark) can turn them back into capture times.
+    let epoch = shared.started;
     let mut last: Option<Frame> = None;
     let mut next = Some(first);
     let mut last_encode = Instant::now();
@@ -183,6 +235,7 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
             Request::None
         };
         let ts = (captured.duration_since(epoch).as_micros() * 9 / 100) as u32;
+        let mut packets = spare.try_recv().unwrap_or_default();
         packets.clear();
         encoder.encode(&frame, index, req, &mut |au| {
             let latency = (captured.elapsed().as_micros() / 100).min(u16::MAX as u128) as u16;
@@ -196,24 +249,20 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
                 FRAME_P
             };
             t.bytes += au.data.len();
+            let started = Instant::now();
             packetizer.packetize(au.data, kind, latency, ts, &mut packets);
+            t.packetize += started.elapsed();
         })?;
         let encoded = Instant::now();
         t.encode += encoded - captured;
         last_encode = encoded;
         last = Some(frame);
 
-        // Pace within the frame: at most `packets_per_ms` packets per millisecond.
-        let to = *peer.lock().unwrap();
-        for (i, p) in packets.iter().enumerate() {
-            if i > 0 && i % 32 == 0 {
-                crate::rt::sleep_until(encoded + Duration::from_micros((i * 1000 / packets_per_ms) as u64));
-            }
-            if let Err(e) = sock.send_to(p, to) {
-                tracing::debug!("video send: {e}");
-            }
+        // Blocks only when the sender is two frames behind (the network can't take the bitrate).
+        if !packets.is_empty() && send.send(packets).is_err() {
+            anyhow::bail!("video send thread stopped");
         }
-        t.send += encoded.elapsed();
+        t.send = Duration::from_nanos(send_nanos.load(Ordering::Relaxed));
         t.frames += 1;
 
         let since = t.since.unwrap();
@@ -226,6 +275,8 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
                 height: ch,
                 fps: t.frames as f64 / secs,
                 encode_ms: t.encode.as_secs_f64() * 1000.0 / n,
+                packetize_ms: t.packetize.as_secs_f64() * 1000.0 / n,
+                send_ms: t.send.as_secs_f64() * 1000.0 / n,
                 mbps: t.bytes as f64 * 8.0 / 1e6 / secs,
                 keyframes: t.keyframes,
                 recoveries: t.recoveries,
@@ -239,6 +290,7 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
             tracing::info!(
                 fps = format!("{:.1}", t.frames as f64 / secs),
                 encode_ms = format!("{:.2}", t.encode.as_secs_f64() * 1000.0 / n),
+                packetize_ms = format!("{:.2}", t.packetize.as_secs_f64() * 1000.0 / n),
                 send_ms = format!("{:.2}", t.send.as_secs_f64() * 1000.0 / n),
                 mbps = format!("{:.1}", t.bytes as f64 * 8.0 / 1e6 / secs),
                 keyframes = t.keyframes,
@@ -247,6 +299,7 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
             );
         }
         if since.elapsed() >= Duration::from_secs(1) {
+            send_nanos.fetch_sub(t.send.as_nanos() as u64, Ordering::Relaxed);
             t = Timing { since: Some(Instant::now()), ..Default::default() };
         }
     }

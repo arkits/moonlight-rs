@@ -297,7 +297,12 @@ unsafe impl Send for PixelBufferPattern {}
 
 impl PixelBufferPattern {
     pub fn new(width: u32, height: u32, fps: u32) -> anyhow::Result<Self> {
-        Ok(Self { pattern: super::capture::PacedPattern::new(width, height, fps), pool: PixelBufferPool::new(width, height, NV12_FULL)?, sws: ptr::null_mut(), size: (width, height) })
+        Self::with(super::capture::PacedPattern::new(width, height, fps), width, height)
+    }
+
+    /// Deliver `pattern` (of size `width` × `height`) in IOSurfaces.
+    pub fn with(pattern: super::capture::PacedPattern, width: u32, height: u32) -> anyhow::Result<Self> {
+        Ok(Self { pattern, pool: PixelBufferPool::new(width, height, NV12_FULL)?, sws: ptr::null_mut(), size: (width, height) })
     }
 }
 
@@ -433,8 +438,13 @@ struct CallbackState {
 
 extern "C" fn on_encoded(refcon: *mut c_void, _frame: *mut c_void, status: OSStatus, _flags: u32, sb: CMSampleBufferRef) {
     let state = unsafe { &mut *(refcon as *mut CallbackState) };
-    if status != 0 || sb.is_null() {
+    if status != 0 {
         state.error = Some(status);
+        return;
+    }
+    if sb.is_null() {
+        // The rate controller dropped this frame (content far above the bitrate):
+        // nothing to send, and the next frame still predicts from the last one sent.
         return;
     }
     unsafe {
@@ -518,6 +528,11 @@ pub struct VtEncoder {
     pts: i64,
     ltr: Option<Ltr>,
     size: (u32, u32),
+    cfg: EncoderConfig,
+    /// Opened with low-latency rate control (needed for LTR, but slower per frame).
+    low_latency: bool,
+    /// Consecutive frames that took longer to encode than the frame interval.
+    slow_frames: u32,
 }
 
 unsafe impl Send for VtEncoder {}
@@ -574,7 +589,7 @@ impl VtEncoder {
         if r != 0 || session.is_null() {
             anyhow::bail!("VTCompressionSessionCreate failed ({r})");
         }
-        let mut enc = Self { session, state, name: String::new(), fps: cfg.fps.max(1), pts: 0, ltr: None, size: (cfg.width, cfg.height) };
+        let mut enc = Self { session, state, name: String::new(), fps: cfg.fps.max(1), pts: 0, ltr: None, size: (cfg.width, cfg.height), cfg, low_latency, slow_frames: 0 };
         let set = |name: &str, value: CFType| -> OSStatus {
             match vt_key(name) {
                 Some(k) => unsafe { VTSessionSetProperty(session, k.as_concrete_TypeRef(), value.as_CFTypeRef()) },
@@ -629,7 +644,44 @@ impl VtEncoder {
         Ok(enc)
     }
 
+    /// The low-latency encoder is slower per frame than the standard one (on an
+    /// M3 Pro: 27 ms against 15 ms for 4K HEVC, 9 ms against 5 ms for 1080p). When
+    /// it can't keep up with the frame rate, frame rate matters more than recovering
+    /// from loss without keyframes: reopen in standard mode. One-way, so it can't flap.
+    fn switch_to_standard_if_too_slow(&mut self, took: Duration) {
+        if !self.low_latency {
+            return;
+        }
+        if took.as_secs_f64() * self.fps as f64 <= 1.0 {
+            self.slow_frames = 0;
+            return;
+        }
+        self.slow_frames += 1;
+        if self.slow_frames < (self.fps / 2).max(15) {
+            return;
+        }
+        self.slow_frames = 0;
+        match Self::open_with(self.cfg, false) {
+            Ok(standard) => {
+                tracing::warn!(
+                    encode_ms = format!("{:.1}", took.as_secs_f64() * 1e3),
+                    fps = self.fps,
+                    "the low-latency encoder can't keep up with the frame rate; switching to {} (loss recovery will use keyframes)",
+                    standard.name
+                );
+                // The new session starts with a keyframe.
+                *self = standard;
+            }
+            Err(e) => {
+                tracing::debug!("standard VideoToolbox encoder unavailable: {e:#}");
+                // Don't try again.
+                self.low_latency = false;
+            }
+        }
+    }
+
     fn encode_buffer(&mut self, pb: &PixelBuffer, index: u32, req: Request, out: &mut dyn FnMut(EncodedFrame)) -> anyhow::Result<()> {
+        let started = Instant::now();
         let mut props: Vec<(CFType, CFType)> = Vec::new();
         let t = CFBoolean::true_value().as_CFType();
         let mut refreshing = false;
@@ -683,6 +735,8 @@ impl VtEncoder {
             // Low-latency mode delivers immediately; this just waits for the callback.
             VTCompressionSessionCompleteFrames(self.session, CMTime::invalid());
         }
+        // Time the encoder alone, not what `out` does with the frame.
+        let took = started.elapsed();
         if let Some(e) = self.state.error {
             anyhow::bail!("VideoToolbox encode error {e}");
         }
@@ -695,6 +749,7 @@ impl VtEncoder {
             }
             out(EncodedFrame { data: &o.data, keyframe: o.keyframe, recovery: refreshing && !o.keyframe });
         }
+        self.switch_to_standard_if_too_slow(took);
         Ok(())
     }
 }
@@ -836,7 +891,7 @@ mod bench {
     #[test]
     #[ignore = "timing experiment"]
     fn encode_latency() {
-        for (w, h) in [(1280u32, 720u32), (1920, 1080)] {
+        for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
             for ll in [true, false] {
                 let cfg = EncoderConfig { codec: Codec::H264, width: w, height: h, fps: 60, bitrate_kbps: 20000, color: Colorimetry::from_csc_mode(1), max_ref_frames: 1 };
                 let Ok(mut enc) = VtEncoder::open_with(cfg, ll) else { continue };
@@ -870,6 +925,46 @@ mod ltr_probe {
                 match VtEncoder::open_with(cfg, ll) {
                     Ok(e) => println!("{codec:?} low_latency={ll}: {}", e.name()),
                     Err(e) => println!("{codec:?} low_latency={ll}: {e:#}"),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pipeline_probe {
+    use super::*;
+    use crate::video::encoder::Colorimetry;
+
+    /// Does the hardware encoder overlap frames when we don't wait for each one?
+    #[test]
+    #[ignore = "timing experiment"]
+    fn pipelined_throughput() {
+        for codec in [Codec::H264, Codec::Hevc] {
+            for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+                for ll in [true, false] {
+                    let cfg = EncoderConfig { codec, width: w, height: h, fps: 60, bitrate_kbps: 40000, color: Colorimetry::from_csc_mode(1), max_ref_frames: 1 };
+                    let Ok(mut enc) = VtEncoder::open_with(cfg, ll) else { continue };
+                    let mut src = PixelBufferPattern::new(w, h, 10_000).unwrap();
+                    let frames: Vec<Frame> = (0..8).map(|_| src.next_frame().unwrap().unwrap()).collect();
+                    // Synchronous: wait for every frame.
+                    let t = Instant::now();
+                    for i in 0..60u32 {
+                        enc.encode(&frames[i as usize % 8], i + 1, if i == 0 { Request::Idr } else { Request::None }, &mut |_| {}).unwrap();
+                    }
+                    let sync_ms = t.elapsed().as_secs_f64() * 1000.0 / 60.0;
+                    // Pipelined: submit everything, then wait once.
+                    let t = Instant::now();
+                    for i in 0..120i64 {
+                        let Frame::PixelBuffer(pb) = &frames[i as usize % 8] else { unreachable!() };
+                        let pts = CMTime::new(1000 + i, 60);
+                        let r = unsafe { VTCompressionSessionEncodeFrame(enc.session, pb.as_ptr(), pts, CMTime::new(1, 60), ptr::null(), ptr::null_mut(), ptr::null_mut()) };
+                        assert_eq!(r, 0);
+                    }
+                    let submitted = t.elapsed().as_secs_f64() * 1000.0 / 120.0;
+                    unsafe { VTCompressionSessionCompleteFrames(enc.session, CMTime::invalid()) };
+                    let piped_ms = t.elapsed().as_secs_f64() * 1000.0 / 120.0;
+                    println!("{codec:?} {w}x{h} low_latency={ll}: sync {sync_ms:.2} ms/frame, pipelined {piped_ms:.2} ms/frame (submit {submitted:.2}), out={}", enc.state.out.len());
                 }
             }
         }

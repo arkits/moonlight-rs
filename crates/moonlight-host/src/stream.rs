@@ -102,7 +102,12 @@ pub struct LiveStats {
     pub width: u32,
     pub height: u32,
     pub fps: f64,
+    /// Capture → packets ready, per frame (includes `packetize_ms`).
     pub encode_ms: f64,
+    /// Packetizing + FEC, per frame.
+    pub packetize_ms: f64,
+    /// Paced UDP send, per frame.
+    pub send_ms: f64,
     pub mbps: f64,
     pub keyframes: u32,
     pub recoveries: u32,
