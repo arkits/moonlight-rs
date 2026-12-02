@@ -9,8 +9,9 @@ pub fn by_thread() -> BTreeMap<String, f64> {
     imp::by_thread()
 }
 
-/// Seconds of CPU (user + system) the whole process has consumed.
-pub fn process() -> f64 {
+/// Seconds of CPU (user + system) the whole process has consumed, or `None`
+/// where that cannot be read.
+pub fn process() -> Option<f64> {
     imp::process()
 }
 
@@ -87,12 +88,12 @@ mod imp {
         out
     }
 
-    pub fn process() -> f64 {
+    pub fn process() -> Option<f64> {
         let mut u: Rusage = unsafe { std::mem::zeroed() };
         if unsafe { getrusage(0, &mut u) } != 0 {
-            return 0.0;
+            return None;
         }
-        (u.user.secs + u.system.secs) as f64 + (u.user.usecs + u.system.usecs) as f64 / 1e6
+        Some((u.user.secs + u.system.secs) as f64 + (u.user.usecs + u.system.usecs) as f64 / 1e6)
     }
 }
 
@@ -121,8 +122,8 @@ mod imp {
         out
     }
 
-    pub fn process() -> f64 {
-        std::fs::read_to_string("/proc/self/stat").ok().and_then(|s| cpu_secs(&s)).unwrap_or(0.0)
+    pub fn process() -> Option<f64> {
+        std::fs::read_to_string("/proc/self/stat").ok().and_then(|s| cpu_secs(&s))
     }
 }
 
@@ -131,7 +132,7 @@ mod imp {
     pub fn by_thread() -> std::collections::BTreeMap<String, f64> {
         Default::default()
     }
-    pub fn process() -> f64 {
-        0.0
+    pub fn process() -> Option<f64> {
+        None
     }
 }

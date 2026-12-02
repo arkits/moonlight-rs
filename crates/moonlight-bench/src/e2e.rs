@@ -292,7 +292,7 @@ pub fn run(cfg: &Config) -> anyhow::Result<Report> {
 
     // CPU: milliseconds of CPU per second of stream, i.e. 1000 = one full core.
     // Left out where there is no CPU accounting (it would read as zero use).
-    if cpu1 > 0.0 {
+    if let (Some(cpu0), Some(cpu1)) = (cpu0, cpu1) {
         report.insert("cpu/process_ms_per_s".into(), (cpu1 - cpu0) * 1e3 / wall);
     }
     for (name, after) in &threads1 {
