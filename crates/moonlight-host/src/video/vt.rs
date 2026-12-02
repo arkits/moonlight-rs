@@ -902,6 +902,8 @@ mod bench {
                     let f = src.next_frame().unwrap().unwrap();
                     let t = Instant::now();
                     enc.encode(&f, i + 1, if i == 0 { Request::Idr } else { Request::None }, &mut |_| {}).unwrap();
+                    // Measure the mode that was asked for: never fall back to standard.
+                    enc.slow_frames = 0;
                     times.push(t.elapsed().as_secs_f64() * 1000.0);
                 }
                 times.sort_by(f64::total_cmp);
@@ -951,6 +953,8 @@ mod pipeline_probe {
                     let t = Instant::now();
                     for i in 0..60u32 {
                         enc.encode(&frames[i as usize % 8], i + 1, if i == 0 { Request::Idr } else { Request::None }, &mut |_| {}).unwrap();
+                        // Measure the mode that was asked for: never fall back to standard.
+                        enc.slow_frames = 0;
                     }
                     let sync_ms = t.elapsed().as_secs_f64() * 1000.0 / 60.0;
                     // Pipelined: submit everything, then wait once.

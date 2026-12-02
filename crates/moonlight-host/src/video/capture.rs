@@ -380,6 +380,9 @@ pub fn open(kind: &str, display: Option<&str>, width: u32, height: u32, fps: u32
         let pattern = || if kind == "noise" { PacedPattern::noise(width, height, fps) } else { PacedPattern::new(width, height, fps) };
         #[cfg(target_os = "macos")]
         if color.hdr {
+            if kind == "noise" {
+                tracing::warn!("capture: no HDR noise source; using the plain HDR test pattern");
+            }
             return Ok(Box::new(super::vt::HdrPattern::new(width, height, fps)?));
         }
         #[cfg(target_os = "macos")]

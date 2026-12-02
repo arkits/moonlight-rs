@@ -66,9 +66,11 @@ fn main() -> anyhow::Result<()> {
 pub struct Args(Vec<String>);
 
 impl Args {
+    /// The value after `name`. An option with no value (the end, or another option,
+    /// follows) is left in place for [`Args::done`] to report.
     pub fn value(&mut self, name: &str) -> Option<String> {
         let i = self.0.iter().position(|a| a == name)?;
-        if i + 1 >= self.0.len() {
+        if self.0.get(i + 1).is_none_or(|v| v.starts_with("--")) {
             return None;
         }
         self.0.remove(i);

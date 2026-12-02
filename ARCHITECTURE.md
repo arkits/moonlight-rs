@@ -90,16 +90,18 @@ machines are sans-IO and tested end-to-end against each other, including the wro
 
 ### Where the time goes
 
-Measured on an M3 Pro with `scripts/bench.sh` (loopback, HEVC, noise source):
+Measured on an M3 Pro with `scripts/bench.sh` (loopback, HEVC, noise source). These runs use
+the null decoder, so latency ends when the frame reaches the decoder; hardware decode adds
+1.3 ms (1080p), 2.3 ms (1440p) or 3.1 ms (4K):
 
 | | before | after |
 |---|---|---|
 | Packetize + FEC, 4K60 frame at 80 Mbps | 4.3 ms | 0.10 ms |
 | Packetize + FEC, 1 MB keyframe | 49 ms | 0.84 ms |
 | Client reassembly, same 4K60 frame (5 % loss) | 0.12 ms (0.87 ms) | 0.010 ms (0.038 ms) |
-| 4K60 stream: frame rate, capture → decoded | 34 fps, 29.5 ms | 60 fps, 17.9 ms |
-| 1080p120 stream: frame rate, capture → decoded | 104 fps, 9.0 ms | 119 fps, 7.5 ms |
-| 1440p60 at 80 Mbps: capture → decoded | 16.3 ms | 15.1 ms |
+| 4K60 stream: frame rate, capture → decoder | 34 fps, 29.5 ms | 60 fps, 17.9 ms |
+| 1080p120 stream: frame rate, capture → decoder | 104 fps, 9.0 ms | 119 fps, 7.5 ms |
+| 1440p60 at 80 Mbps: capture → decoder | 16.3 ms | 15.1 ms |
 
 What is left is almost all hardware: the encoder takes 9 ms (1080p), 14 ms (1440p) or 16 ms
 (4K, standard mode) per frame, however it is configured, and the paced send spreads a large

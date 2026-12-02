@@ -40,11 +40,17 @@ case "${1:-}" in
     bench compare "micro-$a" "micro-$b"
     for s in "${SCENARIOS[@]}"; do
       name="${s%%:*}"
-      [ -f "target/bench/e2e-$a-$name.json" ] && [ -f "target/bench/e2e-$b-$name.json" ] || continue
+      missing_one=0
+      for f in "e2e-$a-$name" "e2e-$b-$name"; do
+        [ -f "target/bench/$f.json" ] || { echo "missing: target/bench/$f.json" >&2; missing_one=1; }
+      done
+      [ "$missing_one" = 0 ] || { missing=1; continue; }
       echo
       echo "== e2e $name"
       bench compare "e2e-$a-$name" "e2e-$b-$name"
     done
+    # A scenario that failed during `run` must not look like a clean comparison.
+    [ "${missing:-0}" = 0 ] || exit 1
     ;;
   *)
     sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'

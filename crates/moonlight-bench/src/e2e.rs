@@ -84,7 +84,10 @@ impl VideoDecoder for Probe {
     fn decode(&mut self, au: &AccessUnit) -> bool {
         let handed = Instant::now();
         let ok = self.inner.as_mut().is_none_or(|d| d.decode(au));
-        self.samples.lock().unwrap().push(Sample { rtp: au.rtp_timestamp, bytes: au.data.len(), received: au.receive_time, handed, done: Instant::now() });
+        // A rejected frame was not decoded: it must not count towards the latency figures.
+        if ok {
+            self.samples.lock().unwrap().push(Sample { rtp: au.rtp_timestamp, bytes: au.data.len(), received: au.receive_time, handed, done: Instant::now() });
+        }
         ok
     }
     fn supports_rfi(&self, format: VideoFormats) -> bool {
@@ -288,7 +291,10 @@ pub fn run(cfg: &Config) -> anyhow::Result<Report> {
     }
 
     // CPU: milliseconds of CPU per second of stream, i.e. 1000 = one full core.
-    report.insert("cpu/process_ms_per_s".into(), (cpu1 - cpu0) * 1e3 / wall);
+    // Left out where there is no CPU accounting (it would read as zero use).
+    if cpu1 > 0.0 {
+        report.insert("cpu/process_ms_per_s".into(), (cpu1 - cpu0) * 1e3 / wall);
+    }
     for (name, after) in &threads1 {
         let used = (after - threads0.get(name).copied().unwrap_or(0.0)) * 1e3 / wall;
         if used >= 0.5 && name != "main" {
