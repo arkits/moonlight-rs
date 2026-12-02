@@ -107,6 +107,9 @@ frame over about 2 ms (80 % of 1 Gbps, as Sunshine does). Packetizing and reasse
 about 1 % of a core on the host and 0.1 % on the client at 4K120 / 150 Mbps; the UDP syscalls
 cost more than that.
 
+Input takes a median 0.3 ms from the client's send call to the host's input thread (it was
+1.2 ms while the host's control thread polled on a 1 ms sleep; it now blocks on the socket).
+
 ## TODO
 
 - Host video encryption (`SS_ENC_VIDEO`): the host advertises control and audio encryption
@@ -122,6 +125,12 @@ cost more than that.
   Submitting frames without waiting for each one does not help; the encoder does not
   overlap them (`pipelined_throughput` in `vt.rs` measures this).
 
+- Thread priorities: only the host's capture, encode, send and audio threads are raised. On a
+  saturated machine (load average 50+) every latency p99 quantises to the 10 ms scheduler
+  quantum; raising the control, input and client receive threads too made no measurable
+  difference there, so it was not kept. Worth re-testing against a single CPU-bound game.
+- The client's control thread still wakes every 1 ms to service ENet (about 1 % of a core);
+  the host's now blocks on its socket.
 - The AVX2 Reed-Solomon kernel is compiled and has a test (`x86_kernels_match_scalar`) but has
   only run where CI runs it; Rosetta offers SSSE3 at most. Benchmark numbers exist for Apple
   silicon only.

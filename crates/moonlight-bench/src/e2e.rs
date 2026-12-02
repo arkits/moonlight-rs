@@ -190,7 +190,29 @@ pub fn run(cfg: &Config) -> anyhow::Result<Report> {
 
     // --- measure
     std::thread::sleep(WARMUP);
-    let epoch = host.stream.lock().unwrap().as_ref().map(|s| s.shared.started).ok_or_else(|| anyhow::anyhow!("the host is not streaming"))?;
+    let shared = host.stream.lock().unwrap().as_ref().map(|s| s.shared.clone()).ok_or_else(|| anyhow::anyhow!("the host is not streaming"))?;
+    let epoch = shared.started;
+    // Input: one mouse move at a time, timed from the client's send call to the host's
+    // input thread picking it up. The interval is not a multiple of any timer period.
+    let (tap_tx, tap_rx) = crossbeam_channel::unbounded();
+    *shared.input_tap.lock().unwrap() = Some(tap_tx);
+    let input_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let input_thread = {
+        let (input, done) = (session.input.clone(), input_done.clone());
+        std::thread::Builder::new().name("bench-input".into()).spawn(move || {
+            let mut times = Vec::new();
+            while !done.load(Relaxed) {
+                while tap_rx.try_recv().is_ok() {}
+                let sent = Instant::now();
+                input.mouse_move(1, 1);
+                if tap_rx.recv_timeout(Duration::from_millis(200)).is_ok() {
+                    times.push(sent.elapsed().as_secs_f64() * 1e3);
+                }
+                std::thread::sleep(Duration::from_micros(7300));
+            }
+            times
+        })?
+    };
     let stats = &session.stats;
     let counters = || {
         [
@@ -222,6 +244,8 @@ pub fn run(cfg: &Config) -> anyhow::Result<Report> {
     let wall = begin.elapsed().as_secs_f64();
     let (cpu1, threads1, counters1) = (cputime::process(), cputime::by_thread(), counters());
     let samples = std::mem::take(&mut *samples.lock().unwrap());
+    input_done.store(true, Relaxed);
+    let input_times = input_thread.join().unwrap_or_default();
 
     session.stop();
     let _ = rt.block_on(http.quit_app());
@@ -252,6 +276,7 @@ pub fn run(cfg: &Config) -> anyhow::Result<Report> {
     spread(&mut report, "latency/capture_to_first_packet", samples.iter().map(|s| ms(captured(s), s.received)).collect());
     spread(&mut report, "latency/first_packet_to_decoder", samples.iter().map(|s| ms(s.received, s.handed)).collect());
     spread(&mut report, "latency/decode", samples.iter().map(|s| ms(s.handed, s.done)).collect());
+    spread(&mut report, "latency/input_to_host", input_times);
     let ideal = 1e3 / cfg.fps as f64;
     spread(&mut report, "pacing/frame_interval_error", samples.windows(2).map(|w| (ms(w[0].handed, w[1].handed) - ideal).abs()).collect());
 

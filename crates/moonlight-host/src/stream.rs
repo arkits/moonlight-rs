@@ -93,6 +93,9 @@ pub struct Shared {
     pub started: Instant,
     /// Latest video statistics (refreshed every second) for UIs.
     pub live: Mutex<LiveStats>,
+    /// Receives a copy of every input event as the input thread picks it up, so the
+    /// benchmark can time client → host input delivery.
+    pub input_tap: Mutex<Option<crossbeam_channel::Sender<crate::input::InputEvent>>>,
 }
 
 /// A snapshot of how the stream is doing.
@@ -190,6 +193,7 @@ pub fn start(host: Arc<Host>, launch: LaunchSession, params: StreamParams) -> an
         capture_size: Mutex::new((params.width, params.height)),
         started: Instant::now(),
         live: Mutex::new(LiveStats::default()),
+        input_tap: Mutex::new(None),
     });
     let (input_tx, input_rx) = crossbeam_channel::unbounded();
     let (feedback_tx, feedback_rx) = crossbeam_channel::unbounded();

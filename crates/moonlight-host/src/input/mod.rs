@@ -152,6 +152,9 @@ pub fn run(rx: Receiver<InputEvent>, shared: Arc<Shared>, feedback: crossbeam_ch
     while !shared.stopping() {
         match rx.recv_timeout(std::time::Duration::from_millis(100)) {
             Ok(ev) => {
+                if let Some(tap) = &*shared.input_tap.lock().unwrap() {
+                    let _ = tap.send(ev.clone());
+                }
                 let screen = *shared.capture_size.lock().unwrap();
                 injector.inject(&ev, screen);
             }
