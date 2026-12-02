@@ -1,32 +1,235 @@
-# Vendored, patched gpui crates
+# moonlight-rs
 
-Copies of `gpui-unofficial`, `gpui-wgpu-gpui-unofficial`,
-`gpui-windows-gpui-unofficial` and `gpui-macos-gpui-unofficial` 1.14.2
-(Apache-2.0), wired in via
-`[patch.crates-io]` in the workspace `Cargo.toml`. Changes (search for
-"moonlight-rs patch"):
+A [Moonlight](https://moonlight-stream.org) game-streaming client and a
+[Sunshine](https://github.com/LizardByte/Sunshine)-compatible host, both written in Rust.
 
-- **gpui-unofficial**: `VideoFrame` / `VideoFrameData` (NV12 CPU planes, or a
-  D3D11 texture slice on Windows), `surface()` usable on every platform,
-  `Window::paint_video_frame`, and `d3d11_device()` so decoders can create
-  textures on the renderer's device.
-- **gpui-wgpu** (Linux): implements the previously stubbed surface draw —
-  uploads NV12 planes into R8/RG8 textures (only when the frame changes) and
-  converts to RGB in the existing `fs_surface` shader.
-- **gpui-windows**: publishes its `ID3D11Device` (multithread-protected), adds
-  an NV12 surface pipeline (`surface_vertex` / `surface_fragment` in
-  `shaders.hlsl`) that samples decoder textures in place (zero-copy) or
-  uploads CPU planes.
+- **`moonlight` (client):** a [gpui](https://gpui.rs) desktop app. It streams from Sunshine,
+  legacy GeForce Experience, or `moonlight-host`. Video is hardware-decoded and rendered
+  zero-copy.
+- **`moonlight-host` (host):** streams this machine's screen, audio and input to any Moonlight
+  client, including moonlight-qt and the mobile apps. It comes as a headless CLI and as a
+  desktop app.
 
-- **gpui-macos**: video surfaces accept 8- and 10-bit biplanar YCbCr
-  (`420f`/`420v`/`xf20`/`x420`) and convert using the buffer's colour
-  attachments (BT.601/709/2020 matrix, full/video range). PQ and HLG surfaces
-  switch the layer to extended dynamic range (RGBA16Float, extended sRGB,
-  `wantsExtendedDynamicRangeContent`) and are tone-mapped into the screen's
-  EDR headroom; it switches back when no HDR surface is visible.
-- **nv-codec-headers**: `nvEncodeAPI.h` from FFmpeg's nv-codec-headers
-  n12.0.16.1 (MIT), used to generate NVENC bindings for the host.
+The whole GameStream protocol is reimplemented in Rust: pairing, encrypted RTSP, ENet control,
+RTP video/audio with Reed-Solomon FEC, and input. There's no moonlight-common-c, so the client and
+host share one implementation. Protocol notes and the roadmap are in
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
-Status: type-checked for Linux and Windows (`scripts/*-check.sh`); not yet
-exercised on real Windows/Linux GPUs. `cargo run -p moonlight-app --example
-video_surface` renders animated colour bars through the patched path.
+## Status
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Client | Streams end to end from Sunshine | Cross type-checked in CI; zero-copy D3D11 path | Type-checked and unit-tested in CI |
+| Host | Streams end to end (ScreenCaptureKit + VideoToolbox) | Builds natively; NVENC tested on an RTX 4070 Ti | End-to-end tested on Xvfb in CI |
+
+HDR10 works end to end on macOS (VideoToolbox Main10 in both directions, EDR rendering). HDR on
+Windows/Linux clients and NVENC Main10 on a real HDR desktop haven't been verified yet.
+
+## Quick start
+
+The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it automatically.
+
+```sh
+# Client
+cargo run -p moonlight-app --release                       # binary: target/release/moonlight
+cargo run -p moonlight-app --release -- stream MyPC Desktop  # skip the UI: host name/IP, app title
+
+# Host
+cargo run -p moonlight-host-app --release                  # desktop app
+cargo run -p moonlight-host --release                      # headless CLI
+
+cargo test --workspace
+```
+
+Use `--release` for streaming. The dev profile optimises the streaming crates and all
+dependencies, but a release build has more headroom at high frame rates.
+
+### Platform requirements
+
+- **macOS:** no extra dependencies. Metal shaders compile at runtime (the default
+  `runtime_shaders` feature), so Xcode's Metal toolchain isn't needed. To precompile them, run
+  `xcodebuild -downloadComponent MetalToolchain` and build with `--no-default-features`. The
+  host needs Screen Recording and Accessibility permissions.
+- **Windows:** FFmpeg 7.1 or newer (FFmpeg 9 supported) development libraries, found through
+  `FFMPEG_DIR` or pkg-config. Virtual gamepads on the host need
+  [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases).
+- **Linux:** FFmpeg dev packages (`libavcodec-dev libavformat-dev libavdevice-dev
+  libswscale-dev`), ALSA, libudev and libXtst. Host gamepads need write access to `/dev/uinput`.
+
+## Workspace
+
+| Crate | Role |
+|---|---|
+| `moonlight-common` | Sans-IO protocol pieces shared by client and host: identity and certificates, pairing state machines for **both** sides, XML models, stream config |
+| `moonlight-client` | Async (tokio) NvHTTP client over pinned mutual TLS, pairing driver, mDNS discovery, Wake-on-LAN, box-art cache, persistence |
+| `moonlight-stream` | Streaming engine: RTSP, ENet control, video FEC and depacketizer, Opus audio with FEC, input, VideoToolbox and FFmpeg decoders |
+| `moonlight-app` | Client desktop app (gpui) |
+| `moonlight-host` | Host library + CLI: NvHTTP and pairing, RTSP, control, capture → encode → FEC packetizer, audio, input injection, mDNS |
+| `moonlight-host-app` | Host desktop app (gpui + gpuikit) |
+| `third_party/` | Patched gpui crates for video surfaces and HDR, plus NVENC headers. See [third_party/README.md](third_party/README.md) |
+
+## Client
+
+### Features
+
+- mDNS discovery, manual add by IP, Wake-on-LAN, pairing, app list with cached box art,
+  launch/resume/quit
+- H.264, HEVC and AV1 with FEC recovery and reference frame invalidation, so a lost packet
+  costs a small P-frame instead of a keyframe
+- HDR10 (HEVC/AV1 Main10) on macOS, rendered with extended dynamic range and tone-mapped to
+  the display's headroom
+- Opus stereo and surround with audio FEC
+- Keyboard; absolute and captured (relative) mouse; SDL3 gamepads with rumble and trigger rumble
+- Auto-reconnect, and an auto bitrate that learns from previous sessions
+- Frame pacing, V-Sync, a stats overlay with graphs, and per-second CSV stats logs
+- Couch mode: arrow keys, D-pad or left stick move focus; A/Enter opens, B/Esc goes back,
+  Start opens settings. Hold Start + Back + LB + RB to end a stream.
+- macOS: optionally pauses AWDL (AirDrop/Continuity) while streaming to avoid periodic Wi-Fi
+  stalls. Asks for admin rights once per stream.
+
+| | Video decode | Render | Input |
+|---|---|---|---|
+| macOS | VideoToolbox (H.264/HEVC/AV1, 8- and 10-bit) | zero-copy `CVPixelBuffer` surface, EDR for HDR | keyboard, absolute + captured mouse, SDL3 gamepads |
+| Windows | FFmpeg: D3D11VA, software fallback | zero-copy D3D11 textures | keyboard, absolute + captured mouse, SDL3 gamepads |
+| Linux | FFmpeg: VAAPI, software fallback (libdav1d for AV1) | NV12 planes, GPU colour conversion | keyboard, absolute + captured mouse (X11), SDL3 gamepads |
+
+### While streaming
+
+Move the pointer to the top edge to show a toolbar (Disconnect, Quit app, Stats, Log, Capture
+mouse, Full screen). Every command is also in the **Stream** menu:
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+Alt+Shift+Q | Disconnect (the app keeps running on the host) |
+| Ctrl+Alt+Shift+E | Disconnect and quit the app on the host |
+| Ctrl+Alt+Shift+S | Statistics overlay (frame time, bitrate, RTT and fps graphs) |
+| Ctrl+Alt+Shift+L | Start/stop logging stats to `stats/stream-<time>.csv` in the app data dir |
+| Ctrl+Alt+Shift+Z | Toggle mouse capture (relative mode) |
+| Ctrl+Alt+Shift+X | Toggle full screen |
+
+**Frame pacing** (on by default) holds one extra decoded frame, so two frames that arrive
+together are shown on consecutive refreshes instead of one being dropped. It adds at most one
+refresh of latency, and only while frames are arriving in bursts.
+
+The **stats log** (Settings, or `MOONLIGHT_STATS_LOG=1`) writes one CSV row per second with
+received/decoded/shown fps, Mbps, host encode time, network + decode latency, RTT, frame-time
+p50/p99/max, and loss/FEC counters. It also records host-side frame gaps, which tell an idle
+host apart from a network stall.
+
+Client state (identity, paired hosts, settings) is in `state.json` in the platform data dir,
+e.g. `~/Library/Application Support/com.moonlight-rs.Moonlight/` (mode 0600).
+
+## Host
+
+### Desktop app
+
+`cargo run -p moonlight-host-app --release` shows host status, a pairing PIN prompt when a device
+asks to pair, paired devices, apps, and live session stats (resolution, fps, bitrate, encode
+time, recoveries). **Start at login** installs a LaunchAgent, a `Run` key, or an XDG autostart
+entry, and starts the app hidden.
+
+### CLI
+
+```sh
+moonlight-host                                   # stream this machine's screen
+moonlight-host --capture test --audio tone       # test pattern + 440 Hz tone
+moonlight-host --pin 1234                        # fixed PIN for unattended pairing
+moonlight-host pin 1234                          # enter a PIN into a running host
+moonlight-host unpair-all                        # forget every client
+```
+
+| Option | |
+|---|---|
+| `--capture screen\|test` | Screen capture, or a test pattern sized to the client |
+| `--display DEV` | Capture device override, e.g. `"Capture screen 1"` (macOS AVFoundation) or `:1` (X11) |
+| `--audio default\|silence\|tone\|NAME` | `default` is the system mix on Windows (WASAPI loopback) and silence elsewhere; `NAME` picks any input device whose name contains it (BlackHole, a PulseAudio monitor, …) |
+| `--name NAME` | Name shown to clients (defaults to the hostname) |
+
+Clients find the host over mDNS, or you can add it by IP. When a client asks to pair, type the
+PIN it shows into the host terminal or the desktop app.
+
+### Video pipeline
+
+| | Capture | Encode | Path to encoder |
+|---|---|---|---|
+| macOS | ScreenCaptureKit, scaled and converted to NV12/10-bit IOSurfaces by WindowServer (AVFoundation fallback) | VideoToolbox, driven directly | zero-copy |
+| Windows | DXGI desktop duplication + `scale_d3d11` on the GPU (`gdigrab` fallback) | direct NVENC; FFmpeg AMF / QSV / software | zero-copy with NVENC and AMF |
+| Linux | `x11grab` | direct NVENC (CUDA); FFmpeg AMF / QSV / x264 / x265 / SVT-AV1 | CPU colour conversion |
+
+- Capture runs on its own thread and only the newest frame is encoded. When the screen doesn't
+  change, the last frame is re-sent at 4 fps so clients never see a dead stream.
+- Encoders are probed at startup, and every codec found (H.264, HEVC, AV1, HEVC Main10) is
+  advertised.
+- Streams use Sunshine's wire format: 20 % Reed-Solomon FEC in up to four blocks per frame,
+  paced UDP sends, Opus CBR with 4+2 audio FEC on a steady 5 ms clock, AES-GCM control,
+  encrypted RTSP, and AES-CBC audio when the client asks for it.
+- **Loss recovery:** VideoToolbox (long-term references) and direct NVENC
+  (`NvEncInvalidateRefFrames`) support reference frame invalidation. When a client reports lost
+  frames, the next frame predicts from a reference the client is known to have. The other
+  encoders answer with a keyframe.
+- **HDR:** HEVC Main10 with BT.2020/PQ from VideoToolbox (ScreenCaptureKit HDR on macOS 15+)
+  and NVENC (10-bit desktop duplication). The host sends the HDR mode and metadata to the
+  client.
+
+While streaming, the host logs `video fps=… encode_ms=… send_ms=… mbps=… keyframes=…
+recoveries=…` every 5 s. Check that line first when a stream stutters.
+
+### Input
+
+- **Keyboard and mouse:** CoreGraphics on macOS (grant Accessibility), `SendInput` on Windows,
+  XTest on X11. On X11, characters missing from the keyboard layout are typed through
+  temporarily remapped keycodes.
+- **Gamepads:** virtual Xbox 360 pads through uinput on Linux, and through ViGEmBus on Windows
+  (with rumble sent back to the client). On macOS a virtual HID gamepad needs Apple's
+  `com.apple.developer.hid.virtual.device` entitlement; unsigned builds ignore gamepads and
+  log a warning.
+
+### Apps and displays
+
+Every display shows up as its own app ("Desktop 2 (2560×1440)"), so clients pick a monitor by
+launching it. Custom apps go in `host.json` in the platform config dir (or
+`$MOONLIGHT_HOST_STATE`):
+
+```json
+{"id": 1001, "title": "Steam", "command": "steam -bigpicture"}
+```
+
+The command starts when the app is launched and is killed when it's quit.
+
+## Testing
+
+```sh
+cargo test --workspace
+
+scripts/linux-check.sh [check|test]          # Linux check/test in Docker
+scripts/windows-check.sh                     # Windows cross type-check in Docker
+scripts/linux-host-e2e.sh [h264|hevc|av1]    # host capture + input + streaming on Xvfb, in Docker
+
+cargo run -p moonlight-host --example e2e              # pair with a running host (--pin 1234), stream, quit
+cargo run -p moonlight-stream --example stream_probe -- 8 Desktop   # headless stream from a paired host
+cargo run -p moonlight-client --example probe          # HTTP API and box-art check
+cargo run -p moonlight-app --example gamepads          # list controllers and test rumble
+cargo run -p moonlight-app --example video_surface     # colour bars through the patched gpui surface
+```
+
+CI (`.github/workflows/ci.yml`) builds and tests on macOS, tests on Linux in Docker, runs the
+Xvfb host end-to-end test, and cross-checks Windows.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `RUST_LOG` | Log filter, e.g. `moonlight_client=debug` to trace the HTTP API |
+| `MOONLIGHT_STATS_LOG=1` | Client: log stats to CSV |
+| `MOONLIGHT_DECODER=ffmpeg` | Client on macOS: use FFmpeg instead of VideoToolbox (build with `--features ffmpeg`) |
+| `MOONLIGHT_SIM_VIDEO_LOSS=<percent>` | Client: drop that share of video packets |
+| `MOONLIGHT_REDUCE_MOTION=1` | Client: turn off UI animations |
+| `MOONLIGHT_STATE`, `MOONLIGHT_OPEN`, `MOONLIGHT_WINDOW_SIZE`, `MOONLIGHT_FLOATING`, `MOONLIGHT_NO_ACTIVATE` | Client: alternate state file, window and activation control for screenshots and automation |
+| `MOONLIGHT_HOST_STATE` | Host: state file path |
+| `MOONLIGHT_HOST_FFMPEG_ENCODER=1` | Host: skip the direct VideoToolbox/NVENC encoders and use FFmpeg |
+| `MOONLIGHT_HOST_CPU_FRAMES=1` | Host on macOS: test pattern as CPU frames instead of IOSurfaces |
+| `MOONLIGHT_HOST_NO_INPUT=1` | Host: don't inject input |
+
+## License
+
+GPL-3.0-or-later. The vendored gpui crates are Apache-2.0; the NVENC headers are MIT.
