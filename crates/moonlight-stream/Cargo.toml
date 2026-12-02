@@ -13,6 +13,7 @@ aes-gcm.workspace = true
 cbc.workspace = true
 rusty_enet.workspace = true
 crossbeam-channel.workspace = true
+memchr.workspace = true
 audiopus_sys.workspace = true
 cpal.workspace = true
 socket2.workspace = true

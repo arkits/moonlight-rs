@@ -64,6 +64,13 @@ pub fn init_timer_resolution() {
 /// Sleep until `deadline` with sub-millisecond accuracy: OS sleep for the bulk,
 /// then yield-spin the last stretch.
 pub fn sleep_until(deadline: Instant) {
+    // How early the OS sleep ends, leaving the rest to the spin. Measured on the
+    // loopback benchmark: macOS and Linux wake well within 150 µs at this thread
+    // priority, and a larger margin only burns CPU (the 5 ms audio clock spent 14 %
+    // of a core spinning at 700 µs). Windows timers are coarser even at 1 ms resolution.
+    #[cfg(not(windows))]
+    const SPIN: Duration = Duration::from_micros(150);
+    #[cfg(windows)]
     const SPIN: Duration = Duration::from_micros(700);
     loop {
         let now = Instant::now();
@@ -76,5 +83,57 @@ pub fn sleep_until(deadline: Instant) {
         } else {
             std::thread::yield_now();
         }
+    }
+}
+
+/// Block until `sock` has a datagram to read, or `timeout` passes. Lets a thread that
+/// services a non-blocking socket react to a packet at once instead of on its next poll.
+pub fn wait_readable(sock: &std::net::UdpSocket, timeout: Duration) {
+    let ms = timeout.as_millis().clamp(1, i32::MAX as u128) as i32;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        #[repr(C)]
+        struct PollFd {
+            fd: i32,
+            events: i16,
+            revents: i16,
+        }
+        // `nfds_t` is `unsigned long` on Linux and `unsigned int` on the BSDs and macOS.
+        #[cfg(target_os = "linux")]
+        type Nfds = std::ffi::c_ulong;
+        #[cfg(not(target_os = "linux"))]
+        type Nfds = std::ffi::c_uint;
+        unsafe extern "C" {
+            fn poll(fds: *mut PollFd, count: Nfds, timeout_ms: i32) -> i32;
+        }
+        const POLLIN: i16 = 1;
+        let mut fd = PollFd { fd: sock.as_raw_fd(), events: POLLIN, revents: 0 };
+        // An error (EINTR) just returns early, which callers treat as a spurious wake.
+        unsafe { poll(&mut fd, 1, ms) };
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        #[repr(C)]
+        struct PollFd {
+            fd: usize,
+            events: i16,
+            revents: i16,
+        }
+        #[link(name = "ws2_32")]
+        unsafe extern "system" {
+            fn WSAPoll(fds: *mut PollFd, count: u32, timeout_ms: i32) -> i32;
+        }
+        const POLLRDNORM: i16 = 0x0100;
+        let mut fd = PollFd { fd: sock.as_raw_socket() as usize, events: POLLRDNORM, revents: 0 };
+        if unsafe { WSAPoll(&mut fd, 1, ms) } < 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = sock;
+        std::thread::sleep(Duration::from_millis(ms.min(1) as u64));
     }
 }

@@ -37,6 +37,7 @@ cbc = "0.1"
 # Streaming
 rusty_enet = "0.4"
 crossbeam-channel = "0.5"
+memchr = "2"
 audiopus_sys = "0.2"
 cpal = "0.15"
 core-foundation = "0.10"

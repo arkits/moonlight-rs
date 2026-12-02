@@ -333,17 +333,23 @@ impl VideoQueue {
         }
         let shard_len = self.shard_len;
         let present: Vec<bool> = self.slots.iter().map(Option::is_some).collect();
+        let pool = &mut self.pool;
         let mut shards: Vec<Vec<u8>> = self
             .slots
             .iter_mut()
-            .map(|s| match s.take() {
-                Some(mut p) => {
-                    p.resize(shard_len, 0);
-                    p
-                }
-                None => vec![0u8; shard_len],
+            .map(|s| {
+                // Missing shards only need a buffer of the right size.
+                let mut p = s.take().or_else(|| pool.pop()).unwrap_or_default();
+                p.resize(shard_len, 0);
+                p
             })
             .collect();
+        // Taken before decoding, which leaves the parity shards it used with other contents.
+        let first_present = shards
+            .iter()
+            .zip(&present)
+            .find(|(_, p)| **p)
+            .map(|(s, _)| s[..RTP_HEADER_LEN].to_vec());
         if let Err(e) = fec::decode(&mut shards, &present, ds, ps) {
             tracing::debug!("FEC recovery failed: {e}");
             for (slot, (shard, was)) in self.slots.iter_mut().zip(shards.into_iter().zip(&present))
@@ -355,11 +361,6 @@ impl VideoQueue {
             return false;
         }
         let template = self.block_first_header.expect("active block has a header");
-        let first_present = shards
-            .iter()
-            .zip(&present)
-            .find(|(_, p)| **p)
-            .map(|(s, _)| s[..RTP_HEADER_LEN].to_vec());
         for (i, (mut shard, was)) in shards.into_iter().zip(present.iter().copied()).enumerate() {
             if !was && i < ds {
                 // Restore the RTP / NV header fields the host overwrote in parity shards.
@@ -460,6 +461,27 @@ mod tests {
             assert_eq!(&p[32..132], &payloads[i][..]);
         }
         assert_eq!(q.stats.packets_recovered, 2);
+    }
+
+    /// With every data packet lost, the restored header fields come from a parity
+    /// packet, which decoding then uses as scratch space.
+    #[test]
+    fn recovers_a_frame_whose_only_data_packet_was_lost() {
+        let payloads = vec![vec![7u8; 100]];
+        let pkts = make_frame(1, 100, &payloads, 200, 116);
+        assert_eq!(pkts.len(), 3);
+        let mut q = VideoQueue::new(116);
+        let mut out = None;
+        for p in pkts.into_iter().skip(1) {
+            if let AddResult::Frame(f) = q.add_packet(p) {
+                out = Some(f);
+            }
+        }
+        let f = out.expect("frame should complete via FEC");
+        assert_eq!(f.packets.len(), 1);
+        assert_eq!(f.packets[0][0], 0x90, "the RTP extension bit must survive");
+        assert_eq!(PacketInfo::parse(&f.packets[0]).unwrap().seq, 100);
+        assert_eq!(&f.packets[0][32..132], &payloads[0][..]);
     }
 
     #[test]

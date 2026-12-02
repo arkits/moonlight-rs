@@ -37,6 +37,8 @@ const PTYPE_ENCRYPTED: u16 = 0x0001;
 /// `0x80030023`: the host ended the session normally.
 pub const TERM_GRACEFUL: u32 = 0x8003_0023;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Longest the control thread waits for the client before looking at everything else.
+const IDLE_WAIT: Duration = Duration::from_millis(5);
 
 /// Encodes/decodes control messages in the negotiated framing.
 pub struct Framer {
@@ -191,7 +193,9 @@ pub fn run(sock: UdpSocket, launch: LaunchSession, params: StreamParams, shared:
             }
         }
         if idle {
-            std::thread::sleep(Duration::from_millis(1));
+            // Wake the moment the client sends something (input, an IDR request), not on
+            // the next tick. The timeout bounds how late rumble and ENet's timers run.
+            crate::rt::wait_readable(host.socket(), IDLE_WAIT);
         }
     }
 }

@@ -3725,6 +3725,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonlight-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossbeam-channel",
+ "moonlight-client",
+ "moonlight-common",
+ "moonlight-host",
+ "moonlight-stream",
+ "serde_json",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "moonlight-client"
 version = "0.1.0"
 dependencies = [
@@ -3831,6 +3846,7 @@ dependencies = [
  "cpal",
  "crossbeam-channel",
  "ffmpeg-sys-next",
+ "memchr",
  "moonlight-client",
  "moonlight-common",
  "rand 0.8.8",

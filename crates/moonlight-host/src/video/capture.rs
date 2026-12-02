@@ -92,6 +92,8 @@ pub struct TestPattern {
     frame: *mut ff::AVFrame,
     width: u32,
     height: u32,
+    /// Random bytes for the `noise` pattern (see [`TestPattern::with_noise`]).
+    noise: Vec<u8>,
 }
 
 unsafe impl Send for TestPattern {}
@@ -115,7 +117,7 @@ impl TestPattern {
             (*frame).width = width as c_int;
             (*frame).height = height as c_int;
             ff::av_frame_get_buffer(frame, 32);
-            let s = Self { frame, width, height };
+            let s = Self { frame, width, height, noise: Vec::new() };
             let stride = (*frame).linesize[0] as usize;
             let data = std::slice::from_raw_parts_mut((*frame).data[0], stride * height as usize);
             for y in 0..height as usize {
@@ -128,6 +130,25 @@ impl TestPattern {
         }
     }
 
+    /// The pattern with a strip of noise along the top that changes every frame.
+    /// Noise can't be predicted or compressed, so the encoder spends its whole
+    /// bitrate budget — what benchmarks need to load the transport. (A strip, not
+    /// the full frame: noise everywhere is beyond any bitrate, and encoders then
+    /// drop frames instead.)
+    pub fn with_noise(width: u32, height: u32) -> Self {
+        let mut s = Self::new(width, height);
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        s.noise = (0..(width as usize * 4 * 64).max(1 << 20) / 8)
+            .flat_map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x.to_le_bytes()
+            })
+            .collect();
+        s
+    }
+
     /// Draw frame `n`. The returned pointer stays valid until the next call; frames
     /// handed out with [`AvFrame::new_ref`] are never drawn over (copy-on-write).
     pub fn next_frame(&mut self, n: u64) -> *const ff::AVFrame {
@@ -137,6 +158,20 @@ impl TestPattern {
             let (w, h) = (self.width as usize, self.height as usize);
             let stride = f.linesize[0] as usize;
             let data = std::slice::from_raw_parts_mut(f.data[0], stride * h);
+            if !self.noise.is_empty() {
+                // Each row is a different slice of the noise buffer, at an offset that
+                // changes per frame, so there is no motion for the encoder to track.
+                let row_len = w * 4;
+                let span = self.noise.len() - row_len;
+                let mut seed = n.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1;
+                for y in 0..h / 8 {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    let off = seed as usize % span;
+                    data[y * stride..y * stride + row_len].copy_from_slice(&self.noise[off..off + row_len]);
+                }
+            }
             let block = (h / 6).max(8);
             let band_top = h / 2 - block / 2;
             // Redraw the band the block travels through.
@@ -188,7 +223,16 @@ pub struct PacedPattern {
 
 impl PacedPattern {
     pub fn new(width: u32, height: u32, fps: u32) -> Self {
-        Self { pattern: TestPattern::new(width, height), interval: std::time::Duration::from_secs_f64(1.0 / fps.max(1) as f64), next: std::time::Instant::now(), n: 0 }
+        Self::with(TestPattern::new(width, height), fps)
+    }
+
+    /// The noise pattern (see [`TestPattern::with_noise`]).
+    pub fn noise(width: u32, height: u32, fps: u32) -> Self {
+        Self::with(TestPattern::with_noise(width, height), fps)
+    }
+
+    fn with(pattern: TestPattern, fps: u32) -> Self {
+        Self { pattern, interval: std::time::Duration::from_secs_f64(1.0 / fps.max(1) as f64), next: std::time::Instant::now(), n: 0 }
     }
 
     /// Wait for the next tick and draw; returns the (reused) CPU frame.
@@ -329,19 +373,24 @@ impl Drop for ScreenCapture {
     }
 }
 
-/// Open the configured source: `test` (pattern at the client's size) or `screen`.
+/// Open the configured source: `test` (pattern at the client's size), `noise`
+/// (incompressible test pattern, for benchmarks) or `screen`.
 pub fn open(kind: &str, display: Option<&str>, width: u32, height: u32, fps: u32, color: super::encoder::Colorimetry) -> anyhow::Result<Box<dyn Capture>> {
-    if kind == "test" {
+    if kind == "test" || kind == "noise" {
+        let pattern = || if kind == "noise" { PacedPattern::noise(width, height, fps) } else { PacedPattern::new(width, height, fps) };
         #[cfg(target_os = "macos")]
         if color.hdr {
+            if kind == "noise" {
+                tracing::warn!("capture: no HDR noise source; using the plain HDR test pattern");
+            }
             return Ok(Box::new(super::vt::HdrPattern::new(width, height, fps)?));
         }
         #[cfg(target_os = "macos")]
         if std::env::var_os("MOONLIGHT_HOST_CPU_FRAMES").is_none() {
             // Same IOSurface path ScreenCaptureKit uses, so VideoToolbox gets zero-copy input.
-            return Ok(Box::new(super::vt::PixelBufferPattern::new(width, height, fps)?));
+            return Ok(Box::new(super::vt::PixelBufferPattern::with(pattern(), width, height)?));
         }
-        return Ok(Box::new(PacedPattern::new(width, height, fps)));
+        return Ok(Box::new(pattern()));
     }
     #[cfg(target_os = "macos")]
     if display.is_none_or(|d| d.parse::<u32>().is_ok()) {
