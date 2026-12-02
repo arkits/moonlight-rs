@@ -126,6 +126,9 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
 - VideoToolbox: the low-latency → standard fallback is one-way and gives up LTR recovery.
   Submitting frames without waiting for each one does not help; the encoder does not
   overlap them (`pipelined_throughput` in `vt.rs` measures this).
+  Encode time does not depend on bitrate or content (1440p takes 14 ms at 80, 20 and under
+  1 Mbps), and raising `ExpectedFrameRate` above the real rate does not shorten it. The same
+  resolution encodes faster at a higher frame rate (1080p: 9 ms at 60 fps, 6 ms at 120).
 
 - Thread priorities: only the host's capture, encode, send and audio threads are raised. On a
   saturated machine (load average 50+) every latency p99 quantises to the 10 ms scheduler
