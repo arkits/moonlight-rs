@@ -32,3 +32,6 @@
 <pre><code><span class="p">$ </span>python3 site/build.py --serve    <span class="c"># http://localhost:8000</span></code></pre>
 <p>Docs pages are HTML fragments in <code>site/pages/docs/</code>; the sidebar order is the <code>NAV</code> list in
   <code>build.py</code>. Pushes to <code>main</code> that touch <code>site/</code> deploy to GitHub Pages.</p>
+<p>The build also writes canonical URLs, Open Graph and structured data for every page, and a
+  <code>sitemap.xml</code> dated from each page's last commit. The social preview image (<code>static/og.png</code>)
+  and touch icon are rendered from <code>site/tools/og-card.html</code>; instructions are in that file.</p>

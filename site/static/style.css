@@ -15,7 +15,7 @@
   --surface-3: #26262a;
   --text: #ececef;
   --muted: #9d9da6;
-  --dim: #66666e;
+  --dim: #878791;
   --accent: #f2b45c;
   --accent-ink: #1d1406;
   --accent-soft: rgba(242, 180, 92, 0.12);
@@ -50,6 +50,12 @@ body {
 img, svg { display: block; max-width: 100%; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* Links inside running text carry an underline, not just colour. */
+.doc p a, .doc li a, .doc td a, .callout a, .meters-note a, .closing p a, .hero .lede a {
+  text-decoration: underline; text-decoration-color: rgba(242, 180, 92, 0.45);
+  text-decoration-thickness: 1px; text-underline-offset: 3px;
+}
+.doc p a:hover, .doc li a:hover, .doc td a:hover, .callout a:hover, .meters-note a:hover { text-decoration-color: currentColor; }
 ::selection { background: var(--accent); color: var(--accent-ink); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 

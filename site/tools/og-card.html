@@ -1,0 +1,53 @@
+<!doctype html>
+<!-- Source for static/og.png (1200x630) and, with ?icon, static/apple-touch-icon.png (180x180).
+     Render with: python3 -m http.server -d site, then
+     chrome --headless=new --force-prefers-reduced-motion --hide-scrollbars --window-size=1200,630 --screenshot=site/static/og.png http://localhost:8000/tools/og-card.html
+     chrome --headless=new --hide-scrollbars --window-size=600,600 --screenshot=icon.png "http://localhost:8000/tools/og-card.html?icon"
+     then crop icon.png to its top-left 180x180 (headless Chrome won't open a window that small). -->
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../static/style.css">
+<style>
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; background: var(--bg); }
+  .card { position: relative; width: 1200px; height: 630px; isolation: isolate; overflow: hidden; }
+  .card .graticule { position: absolute; inset: 0; z-index: -2; mask-image: radial-gradient(ellipse 90% 90% at 75% 35%, #000 20%, transparent 80%); -webkit-mask-image: radial-gradient(ellipse 90% 90% at 75% 35%, #000 20%, transparent 80%); }
+  .card .moon { width: 500px; right: -100px; top: -40px; animation: none; }
+  .card .moon::after { animation: none; }
+  .headline { position: absolute; left: 72px; top: 96px; }
+  .tally { font-size: 17px; }
+  h1 { font: 600 96px/0.92 var(--font); letter-spacing: -0.05em; margin: 30px 0 0; color: var(--text); }
+  h1 em { font-family: var(--serif); font-style: italic; font-weight: 400; color: var(--accent); letter-spacing: -0.02em; font-size: 1.08em; }
+  .foot { position: absolute; left: 72px; right: 72px; bottom: 52px; display: flex; justify-content: space-between; align-items: center; font: 400 20px var(--mono); color: var(--muted); }
+  .foot .brand { font: 600 26px var(--font); color: var(--text); gap: 12px; }
+  .foot .brand svg { width: 30px; height: 30px; }
+  .foot .brand .rs { font: inherit; color: var(--dim); }
+  /* icon variant */
+  html.icon, html.icon body { width: 180px; height: 180px; }
+  .icon .card { display: none; }
+  .ic { display: none; }
+  .icon .ic { display: block; }
+</style></head>
+<body>
+<div class="card">
+  <div class="graticule"></div>
+  <div class="moon"></div>
+  <div class="headline">
+    <div class="tally"><span class="lamp" style="animation:none"></span>GameStream, reimplemented <span class="sep">/</span> Rust</div>
+    <h1>Game streaming,<br><em>both ends,</em><br>in Rust.</h1>
+  </div>
+  <div class="foot">
+    <span class="brand"><svg viewBox="0 0 32 32"><defs><mask id="m"><rect width="32" height="32" fill="#fff"/><circle cx="21" cy="11" r="10" fill="#000"/></mask></defs><circle cx="15" cy="17" r="11" fill="#f2b45c" mask="url(#m)"/></svg>moonlight<span class="rs">-rs</span></span>
+    <span>Moonlight client · Sunshine-compatible host</span>
+  </div>
+</div>
+<svg class="ic" width="180" height="180" viewBox="0 0 180 180">
+  <defs>
+    <pattern id="scan" width="180" height="7" patternUnits="userSpaceOnUse"><rect width="180" height="3.2" fill="#f2b45c"/></pattern>
+    <mask id="cres"><rect width="180" height="180" fill="#000"/><circle cx="88" cy="96" r="58" fill="#fff"/><circle cx="118" cy="66" r="50" fill="#000"/></mask>
+    <radialGradient id="glow"><stop offset="0" stop-color="#f2b45c" stop-opacity=".22"/><stop offset="1" stop-color="#f2b45c" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="180" height="180" fill="#0d0d0f"/>
+  <circle cx="88" cy="96" r="86" fill="url(#glow)"/>
+  <rect width="180" height="180" fill="url(#scan)" mask="url(#cres)"/>
+</svg>
+<script>if (location.search.includes("icon")) document.documentElement.classList.add("icon");</script>
+</body></html>

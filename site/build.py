@@ -10,8 +10,11 @@ pages/docs/<slug>.html and listing it in NAV below. `{{root}}` in a page expands
 to the relative path of the site root, so links work under any Pages base path.
 """
 
+import datetime
 import html
+import json
 import re
+import subprocess
 import shutil
 import sys
 from pathlib import Path
@@ -19,6 +22,8 @@ from pathlib import Path
 SITE = Path(__file__).resolve().parent
 OUT = SITE / "_site"
 REPO = "https://github.com/arkits/moonlight-rs"
+# Where Pages serves the site. Canonical URLs, the sitemap and social cards use it.
+SITE_URL = "https://arkits.github.io/moonlight-rs/"
 NAME = "moonlight-rs"
 
 # (group, [(slug, title, description)]). The slug "" is /docs/ itself.
@@ -54,13 +59,31 @@ GITHUB_ICON = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><
 LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><defs><mask id="moon-m"><rect width="32" height="32" fill="#fff"/><circle cx="21" cy="11" r="10" fill="#000"/></mask></defs><circle cx="15" cy="17" r="11" fill="#f2b45c" mask="url(#moon-m)"/></svg>'
 
 
-def shell(*, root, title, description, body, current, body_class=""):
+def shell(*, root, path, title, description, body, current, body_class="", head_extra="", jsonld=None, index=True):
     nav_items = [("docs/", "Docs", "docs"), ("docs/installation/", "Install", "install")]
     cur = ' aria-current="page"'
     nav = "".join(
         f'<a href="{root}{href}"{cur if key == current else ""}>{label}</a>'
         for href, label, key in nav_items
     )
+    url = SITE_URL + path
+    t, d = html.escape(title), html.escape(description)
+    if index:
+        meta = f"""<link rel="canonical" href="{url}">
+<meta property="og:type" content="{'website' if path == '' else 'article'}">
+<meta property="og:site_name" content="{NAME}">
+<meta property="og:url" content="{url}">
+<meta property="og:title" content="{t}">
+<meta property="og:description" content="{d}">
+<meta property="og:image" content="{SITE_URL}assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="moonlight-rs: game streaming, both ends, in Rust.">
+<meta name="twitter:card" content="summary_large_image">"""
+    else:
+        meta = '<meta name="robots" content="noindex">'
+    if jsonld:
+        meta += '\n<script type="application/ld+json">' + json.dumps(jsonld, separators=(",", ":")).replace("</", "<\\/") + "</script>"
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -68,12 +91,11 @@ def shell(*, root, title, description, body, current, body_class=""):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
 <meta name="description" content="{html.escape(description)}">
-<meta property="og:title" content="{html.escape(title)}">
-<meta property="og:description" content="{html.escape(description)}">
-<meta property="og:type" content="website">
+{meta}
 <meta name="theme-color" content="#0d0d0f">
 <link rel="icon" href="{root}assets/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="{root}assets/fonts/InstrumentSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="apple-touch-icon" href="{root}assets/apple-touch-icon.png">
+{head_extra}<link rel="preload" href="{root}assets/fonts/InstrumentSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="{root}assets/fonts/InstrumentSans-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{root}assets/style.css">
 <script src="{root}assets/site.js" defer></script>
@@ -176,10 +198,23 @@ def docs_page(index, flat):
     current = "install" if slug == "installation" else "docs"
     out = OUT / "docs" / slug / "index.html" if slug else OUT / "docs" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(shell(root=root, title=page_title, description=desc, body=body, current=current, body_class="docs-body"))
+    path = f"docs/{slug}/" if slug else "docs/"
+    crumbs = [("Home", SITE_URL), ("Docs", SITE_URL + "docs/")]
+    if slug:
+        crumbs.append((title, SITE_URL + path))
+    jsonld = [
+        {"@context": "https://schema.org", "@type": "TechArticle", "headline": title, "description": desc,
+         "url": SITE_URL + path, "dateModified": modified(src), "inLanguage": "en",
+         "isPartOf": {"@type": "WebSite", "name": NAME, "url": SITE_URL}},
+        {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
+            {"@type": "ListItem", "position": i + 1, "name": n, "item": u} for i, (n, u) in enumerate(crumbs)]},
+    ]
+    SITEMAP.append((path, modified(src)))
+    out.write_text(shell(root=root, path=path, title=page_title, description=desc, body=body, current=current,
+                         body_class="docs-body", jsonld=jsonld))
 
 
-def plain_page(name, out_rel, title, description):
+def plain_page(name, out_rel, title, description, path, **kw):
     depth = out_rel.count("/")
     root = "../" * depth
     content = (SITE / "pages" / name).read_text().replace("{{root}}", root)
@@ -189,7 +224,30 @@ def plain_page(name, out_rel, title, description):
 </div></footer>"""
     out = OUT / out_rel
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(shell(root=root, title=title, description=description, body=content + footer, current=None))
+    out.write_text(shell(root=root, path=path, title=title, description=description, body=content + footer,
+                         current=None, **kw))
+
+
+SITEMAP = []
+
+
+def minify_css(css):
+    """Strips comments and insignificant whitespace. Enough for a hand-written stylesheet."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    css = re.sub(r"\s+", " ", css)
+    css = re.sub(r"\s*([{};,>])\s*", r"\1", css)
+    css = re.sub(r":\s+", ":", css)  # also tightens "a :hover"-free selectors; no descendant pseudo selectors are written with a space
+    return css.replace(";}", "}").strip()
+
+
+def modified(src):
+    """Last commit date of a source file, or today if it isn't committed yet."""
+    try:
+        d = subprocess.run(["git", "log", "-1", "--format=%cs", "--", str(src)], cwd=SITE,
+                           capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        d = ""
+    return d or datetime.date.today().isoformat()
 
 
 def build():
@@ -197,25 +255,43 @@ def build():
         shutil.rmtree(OUT)
     OUT.mkdir()
     shutil.copytree(SITE / "static", OUT / "assets")
+    css = OUT / "assets" / "style.css"
+    css.write_text(minify_css(css.read_text()))
     (OUT / ".nojekyll").write_text("")
 
     flat = [(s, t, d, g) for g, items in NAV for s, t, d in items]
     for i in range(len(flat)):
         docs_page(i, flat)
 
+    home_desc = ("A Moonlight game-streaming client and a Sunshine-compatible host, both written in Rust "
+                 "and sharing one GameStream implementation. Hardware decode, zero-copy rendering, HDR10.")
+    home_ld = [
+        {"@context": "https://schema.org", "@type": "WebSite", "name": NAME, "url": SITE_URL, "description": home_desc},
+        {"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": NAME, "description": home_desc,
+         "url": SITE_URL, "codeRepository": REPO, "programmingLanguage": "Rust",
+         "license": "https://spdx.org/licenses/GPL-3.0-or-later.html",
+         "runtimePlatform": ["macOS", "Windows", "Linux"],
+         "keywords": "Moonlight, Sunshine, GameStream, game streaming, remote play, Rust, NVENC, VideoToolbox, HDR"},
+    ]
     plain_page(
         "index.html", "index.html",
-        "moonlight-rs: a Moonlight client and Sunshine-compatible host in Rust",
-        "A game-streaming client and a Sunshine-compatible host, both written in Rust, "
-        "sharing one implementation of the GameStream protocol.",
+        "moonlight-rs · Moonlight client and Sunshine-compatible host in Rust",
+        home_desc, "", jsonld=home_ld,
+        head_extra=f'<link rel="preload" href="assets/fonts/InstrumentSerif-Italic.woff2" as="font" type="font/woff2" crossorigin>\n',
     )
-    plain_page("404.html", "404.html", f"Not found · {NAME}", "This page doesn't exist.")
+    SITEMAP.insert(0, ("", modified(SITE / "pages" / "index.html")))
+    plain_page("404.html", "404.html", f"Page not found · {NAME}", "This page doesn't exist.", "404.html", index=False)
     # 404.html is served from any depth, so it needs absolute asset paths.
     p = OUT / "404.html"
     p.write_text(p.read_text().replace('href="assets/', 'href="/moonlight-rs/assets/')
                  .replace('src="assets/', 'src="/moonlight-rs/assets/')
                  .replace('href="docs/', 'href="/moonlight-rs/docs/')
                  .replace('href=""', 'href="/moonlight-rs/"'))
+
+    urls = "".join(f"<url><loc>{SITE_URL}{p}</loc><lastmod>{d}</lastmod></url>" for p, d in SITEMAP)
+    (OUT / "sitemap.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n')
 
     pages = sorted(str(p.relative_to(OUT)) for p in OUT.rglob("*.html"))
     print(f"built {len(pages)} pages into {OUT}")
