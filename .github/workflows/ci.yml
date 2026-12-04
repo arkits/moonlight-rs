@@ -131,6 +131,9 @@ jobs:
           unzip -q ff.zip -d /c/ && mv /c/ffmpeg-n8.1-* /c/ffmpeg && rm ff.zip
           echo "FFMPEG_DIR=C:\\ffmpeg" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+          # audiopus_sys builds its bundled Opus with a CMakeLists that asks
+          # for CMake < 3.5, which CMake 4 refuses without this.
+          echo "CMAKE_POLICY_VERSION_MINIMUM=3.5" >> "$GITHUB_ENV"
       - name: Install Rust (pinned in rust-toolchain.toml)
         run: rustup show
       - uses: Swatinem/rust-cache@v2
