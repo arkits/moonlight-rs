@@ -1,0 +1,58 @@
+<p>moonlight-rs is two programs built on one protocol implementation:</p>
+<ul>
+  <li><strong>The client</strong> (<code>moonlight</code>) is a <a href="https://gpui.rs">gpui</a> desktop app. It streams from
+    <a href="https://github.com/LizardByte/Sunshine">Sunshine</a>, legacy GeForce Experience, or <code>moonlight-host</code>.
+    Video is hardware-decoded and rendered zero-copy.</li>
+  <li><strong>The host</strong> (<code>moonlight-host</code>) streams this machine's screen, audio and input to any Moonlight
+    client, including moonlight-qt and the mobile apps. It comes as a headless CLI and as a desktop app.</li>
+</ul>
+<p>The whole GameStream protocol is reimplemented in Rust: pairing, encrypted RTSP, ENet control, RTP video and
+  audio with Reed-Solomon FEC, and input. There is no moonlight-common-c, so the client and host share one
+  implementation and are tested against each other.</p>
+
+<div class="cards">
+  <a class="card" href="{{root}}docs/installation/"><b>Installation</b><span>Build from source on macOS, Windows or Linux.</span></a>
+  <a class="card" href="{{root}}docs/first-stream/"><b>Your first stream</b><span>Run a host, pair, and stream.</span></a>
+  <a class="card" href="{{root}}docs/host/"><b>Running a host</b><span>Desktop app and CLI options.</span></a>
+  <a class="card" href="{{root}}docs/protocol/"><b>Protocol</b><span>How GameStream works, layer by layer.</span></a>
+</div>
+
+<h2>Status</h2>
+<table>
+  <thead><tr><th></th><th>macOS</th><th>Windows</th><th>Linux</th></tr></thead>
+  <tbody>
+    <tr><td>Client</td><td>Streams end to end from Sunshine</td><td>Cross type-checked in CI; zero-copy D3D11 path</td><td>Type-checked and unit-tested in CI</td></tr>
+    <tr><td>Host</td><td>Streams end to end (ScreenCaptureKit + VideoToolbox)</td><td>Builds natively; NVENC tested on an RTX 4070 Ti</td><td>End-to-end tested on Xvfb in CI</td></tr>
+  </tbody>
+</table>
+<p>HDR10 works end to end on macOS (VideoToolbox Main10 in both directions, EDR rendering). HDR on Windows and
+  Linux clients, and NVENC Main10 on a real HDR desktop, haven't been verified yet. See
+  <a href="{{root}}docs/roadmap/">Roadmap &amp; status</a> for the full picture.</p>
+
+<h2>Compatibility</h2>
+<table>
+  <thead><tr><th>Pairing</th><th>Works with</th></tr></thead>
+  <tbody>
+    <tr><td>moonlight-rs client → host</td><td>Sunshine, legacy GeForce Experience, <code>moonlight-host</code></td></tr>
+    <tr><td>Any client → moonlight-rs host</td><td>moonlight-qt, Moonlight mobile apps, the moonlight-rs client</td></tr>
+  </tbody>
+</table>
+
+<h2>Workspace</h2>
+<table>
+  <thead><tr><th>Crate</th><th>Role</th></tr></thead>
+  <tbody>
+    <tr><td><code>moonlight-common</code></td><td>Sans-IO protocol pieces shared by client and host: identity and certificates, pairing state machines for both sides, XML models, stream config</td></tr>
+    <tr><td><code>moonlight-client</code></td><td>Async (tokio) NvHTTP client over pinned mutual TLS, pairing driver, mDNS discovery, Wake-on-LAN, box-art cache, persistence</td></tr>
+    <tr><td><code>moonlight-stream</code></td><td>Streaming engine: RTSP, ENet control, video FEC and depacketizer, Opus audio with FEC, input, VideoToolbox and FFmpeg decoders</td></tr>
+    <tr><td><code>moonlight-app</code></td><td>Client desktop app (gpui)</td></tr>
+    <tr><td><code>moonlight-host</code></td><td>Host library and CLI: NvHTTP and pairing, RTSP, control, capture → encode → FEC packetizer, audio, input injection, mDNS</td></tr>
+    <tr><td><code>moonlight-host-app</code></td><td>Host desktop app (gpui + gpuikit)</td></tr>
+    <tr><td><code>moonlight-bench</code></td><td>Transport micro-benchmarks and an in-process host → client loopback stream</td></tr>
+    <tr><td><code>third_party/</code></td><td>Patched gpui crates for video surfaces and HDR, plus NVENC headers</td></tr>
+  </tbody>
+</table>
+
+<h2>License</h2>
+<p>GPL-3.0-or-later. The vendored gpui crates are Apache-2.0; the NVENC headers are MIT. moonlight-rs is an
+  independent project and isn't affiliated with NVIDIA, Moonlight or Sunshine.</p>

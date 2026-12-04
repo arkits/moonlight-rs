@@ -1,0 +1,17 @@
+<h2>Displays</h2>
+<p>Every display shows up as its own app, for example <em>Desktop 2 (2560×1440)</em>, so a client picks a monitor by
+  launching it.</p>
+
+<h2>Custom apps</h2>
+<p>Custom apps go in <code>host.json</code> in the platform config directory, or in the file named by
+  <code>$MOONLIGHT_HOST_STATE</code>:</p>
+<pre><code>{<span class="k">"id"</span>: 1001, <span class="k">"title"</span>: <span class="s">"Steam"</span>, <span class="k">"command"</span>: <span class="s">"steam -bigpicture"</span>}</code></pre>
+<p>The command starts when the app is launched and is killed when it's quit.</p>
+<table>
+  <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>id</code></td><td>Numeric app id reported to clients. Keep it stable so clients keep their box art and shortcuts.</td></tr>
+    <tr><td><code>title</code></td><td>Name shown in the client's app list, and what <code>moonlight stream HOST TITLE</code> matches</td></tr>
+    <tr><td><code>command</code></td><td>Command line started on launch and killed on quit</td></tr>
+  </tbody>
+</table>

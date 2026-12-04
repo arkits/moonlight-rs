@@ -1,0 +1,63 @@
+<h2>Client command line</h2>
+<table>
+  <thead><tr><th>Command</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>moonlight</code></td><td>Open the app</td></tr>
+    <tr><td><code>moonlight stream HOST APP</code></td><td>Skip the UI and stream <code>APP</code> (by title) from a paired host, given by name or IP</td></tr>
+  </tbody>
+</table>
+
+<h2>Host command line</h2>
+<table>
+  <thead><tr><th>Option or command</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>--capture screen|test|noise</code></td><td>Screen capture, a test pattern sized to the client, or the pattern with a strip of incompressible noise</td></tr>
+    <tr><td><code>--display DEV</code></td><td>Capture device override, e.g. <code>"Capture screen 1"</code> (macOS AVFoundation) or <code>:1</code> (X11)</td></tr>
+    <tr><td><code>--audio default|silence|tone|NAME</code></td><td>Audio source; <code>NAME</code> matches any input device containing it</td></tr>
+    <tr><td><code>--name NAME</code></td><td>Name shown to clients</td></tr>
+    <tr><td><code>--pin PIN</code></td><td>Fixed PIN for unattended pairing</td></tr>
+    <tr><td><code>pin PIN</code></td><td>Enter a PIN into a running host</td></tr>
+    <tr><td><code>unpair-all</code></td><td>Forget every client</td></tr>
+  </tbody>
+</table>
+
+<h2>Environment variables</h2>
+<h3>Both</h3>
+<table>
+  <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>RUST_LOG</code></td><td>Log filter, e.g. <code>moonlight_client=debug</code> to trace the HTTP API</td></tr>
+  </tbody>
+</table>
+<h3>Client</h3>
+<table>
+  <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>MOONLIGHT_STATS_LOG=1</code></td><td>Log stats to CSV</td></tr>
+    <tr><td><code>MOONLIGHT_DECODER=ffmpeg</code></td><td>On macOS, use FFmpeg instead of VideoToolbox (build with <code>--features ffmpeg</code>)</td></tr>
+    <tr><td><code>MOONLIGHT_SIM_VIDEO_LOSS=&lt;percent&gt;</code></td><td>Drop that share of video packets</td></tr>
+    <tr><td><code>MOONLIGHT_REDUCE_MOTION=1</code></td><td>Turn off UI animations</td></tr>
+    <tr><td><code>MOONLIGHT_STATE</code></td><td>Alternate state file</td></tr>
+    <tr><td><code>MOONLIGHT_OPEN</code>, <code>MOONLIGHT_WINDOW_SIZE</code>, <code>MOONLIGHT_FLOATING</code>, <code>MOONLIGHT_NO_ACTIVATE</code></td><td>Window and activation control for screenshots and automation</td></tr>
+  </tbody>
+</table>
+<h3>Host</h3>
+<table>
+  <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>MOONLIGHT_HOST_STATE</code></td><td>State file path (paired clients, custom apps)</td></tr>
+    <tr><td><code>MOONLIGHT_HOST_FFMPEG_ENCODER=1</code></td><td>Skip the direct VideoToolbox and NVENC encoders and use FFmpeg</td></tr>
+    <tr><td><code>MOONLIGHT_HOST_CPU_FRAMES=1</code></td><td>On macOS, send the test pattern as CPU frames instead of IOSurfaces</td></tr>
+    <tr><td><code>MOONLIGHT_HOST_NO_INPUT=1</code></td><td>Don't inject input</td></tr>
+  </tbody>
+</table>
+
+<h2>Files</h2>
+<table>
+  <thead><tr><th>File</th><th>Contents</th></tr></thead>
+  <tbody>
+    <tr><td><code>state.json</code> (client data dir)</td><td>Client identity, paired hosts, settings. Mode 0600.</td></tr>
+    <tr><td><code>stats/stream-&lt;time&gt;.csv</code> (client data dir)</td><td>Per-second stats logs</td></tr>
+    <tr><td><code>host.json</code> (host config dir)</td><td>Host state and custom apps</td></tr>
+  </tbody>
+</table>

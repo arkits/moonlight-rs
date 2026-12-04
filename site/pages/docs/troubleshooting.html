@@ -1,0 +1,65 @@
+<h2>The stream stutters</h2>
+<ol>
+  <li><strong>Check you built with <code>--release</code>.</strong> Debug builds have less headroom at high frame rates.</li>
+  <li><strong>Read the host log.</strong> Every 5 seconds the host prints
+    <code>video fps=… encode_ms=… packetize_ms=… send_ms=… mbps=… keyframes=… recoveries=…</code>. If <code>encode_ms</code>
+    is close to the frame interval (16.7 ms at 60 fps), the encoder is the bottleneck: lower the resolution or frame rate.</li>
+  <li><strong>Turn on the stats overlay</strong> (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>) and look for loss and
+    RTT spikes. For a longer look, record a <a href="{{root}}docs/streaming/#stats-logs">stats log</a>; its host frame-gap
+    column tells an idle host apart from a network stall.</li>
+  <li><strong>On a Mac client over Wi-Fi</strong>, regular stalls every second or so are usually AWDL. Turn on the option
+    to pause it while streaming.</li>
+</ol>
+
+<h2>Stream drops to keyframes after loss on macOS</h2>
+<p>At high resolutions and frame rates (4K60, or 1080p120 on an M3 Pro), VideoToolbox's low-latency mode can't keep
+  up, so the host switches to standard mode and logs a warning. Standard mode has no long-term references, so loss is
+  repaired with keyframes. Lower the resolution or frame rate to keep reference frame invalidation.</p>
+
+<h2>The host shows a black screen or no input</h2>
+<div class="tabs">
+  <div role="tablist" aria-label="Platform">
+    <button role="tab" type="button" data-tab="macos" aria-controls="ts-macos" aria-selected="true">macOS</button>
+    <button role="tab" type="button" data-tab="windows" aria-controls="ts-windows" aria-selected="false" tabindex="-1">Windows</button>
+    <button role="tab" type="button" data-tab="linux" aria-controls="ts-linux" aria-selected="false" tabindex="-1">Linux</button>
+  </div>
+  <div role="tabpanel" id="ts-macos">
+    <p>Grant <strong>Screen Recording</strong> and <strong>Accessibility</strong> to the host (or to the terminal running it) in
+      System Settings → Privacy &amp; Security, then restart it.</p>
+    <p>Gamepads need Apple's <code>com.apple.developer.hid.virtual.device</code> entitlement. Unsigned builds ignore them and
+      log a warning; keyboard and mouse still work.</p>
+  </div>
+  <div role="tabpanel" id="ts-windows" hidden>
+    <p>Gamepads need <a href="https://github.com/nefarius/ViGEmBus/releases">ViGEmBus</a> installed.</p>
+    <p>If desktop duplication fails, the host falls back to <code>gdigrab</code>. Set <code>MOONLIGHT_HOST_FFMPEG_ENCODER=1</code> to
+      rule out the direct NVENC path.</p>
+  </div>
+  <div role="tabpanel" id="ts-linux" hidden>
+    <p>The host captures X11 with <code>x11grab</code>; use <code>--display :1</code> to pick another display.</p>
+    <p>Gamepads need write access to <code>/dev/uinput</code>.</p>
+  </div>
+</div>
+
+<h2>The client can't find the host</h2>
+<ul>
+  <li>mDNS doesn't cross subnets or most VPNs. Add the host by IP instead.</li>
+  <li>Check that the GameStream ports are open in the host's firewall: TCP 47984, 47989 and 48010, and UDP 47998,
+    47999 and 48000. See <a href="{{root}}docs/host/#network-ports">Network ports</a>.</li>
+</ul>
+
+<h2>Pairing fails</h2>
+<ul>
+  <li>Make sure the PIN went to the right host. With the CLI, <code>moonlight-host pin 1234</code> sends it to the running host.</li>
+  <li>To start over, run <code>moonlight-host unpair-all</code> on the host.</li>
+</ul>
+
+<h2>No audio from a macOS or Linux host</h2>
+<p><code>--audio default</code> is silence on macOS and Linux. Route system audio through a loopback device (BlackHole on
+  macOS, a PulseAudio or PipeWire monitor on Linux) and pass part of its name: <code>--audio BlackHole</code>.</p>
+
+<h2>The benchmark won't start</h2>
+<p><code>moonlight-bench e2e</code> needs the GameStream ports. Stop any running host first.</p>
+
+<h2>Still stuck?</h2>
+<p>Open an <a href="https://github.com/arkits/moonlight-rs/issues">issue</a> with the host log line, your platform and GPU,
+  and if you can, a stats CSV from the client.</p>

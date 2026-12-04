@@ -1,0 +1,47 @@
+<h2>Features</h2>
+<ul>
+  <li>mDNS discovery, manual add by IP, Wake-on-LAN, pairing, an app list with cached box art, and launch, resume and quit</li>
+  <li>H.264, HEVC and AV1 with FEC recovery and reference frame invalidation, so a lost packet costs a small
+    P-frame instead of a keyframe</li>
+  <li>HDR10 (HEVC and AV1 Main10) on macOS, rendered with extended dynamic range and tone-mapped to the display's headroom</li>
+  <li>Opus stereo and surround with audio FEC</li>
+  <li>Keyboard, absolute and captured (relative) mouse, and SDL3 gamepads with rumble and trigger rumble</li>
+  <li>Auto-reconnect, and an auto bitrate that learns from previous sessions</li>
+  <li>Frame pacing, V-Sync, a stats overlay with graphs, and per-second CSV stats logs</li>
+</ul>
+
+<h2>Platform support</h2>
+<table>
+  <thead><tr><th></th><th>Video decode</th><th>Render</th><th>Input</th></tr></thead>
+  <tbody>
+    <tr><td>macOS</td><td>VideoToolbox (H.264, HEVC, AV1; 8- and 10-bit)</td><td>Zero-copy <code>CVPixelBuffer</code> surface, EDR for HDR</td><td>Keyboard, absolute and captured mouse, SDL3 gamepads</td></tr>
+    <tr><td>Windows</td><td>FFmpeg: D3D11VA, software fallback</td><td>Zero-copy D3D11 textures</td><td>Keyboard, absolute and captured mouse, SDL3 gamepads</td></tr>
+    <tr><td>Linux</td><td>FFmpeg: VAAPI, software fallback (libdav1d for AV1)</td><td>NV12 planes, GPU colour conversion</td><td>Keyboard, absolute and captured mouse (X11), SDL3 gamepads</td></tr>
+  </tbody>
+</table>
+<p>On macOS you can force the FFmpeg decoder for comparison by building with <code>--features ffmpeg</code> and
+  setting <code>MOONLIGHT_DECODER=ffmpeg</code>.</p>
+
+<h2>Couch mode</h2>
+<p>The whole UI works from a controller or the keyboard:</p>
+<table>
+  <thead><tr><th>Input</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td>Arrow keys, D-pad, left stick</td><td>Move focus</td></tr>
+    <tr><td><kbd>A</kbd> / <kbd>Enter</kbd></td><td>Open</td></tr>
+    <tr><td><kbd>B</kbd> / <kbd>Esc</kbd></td><td>Back</td></tr>
+    <tr><td><kbd>Start</kbd></td><td>Settings</td></tr>
+    <tr><td>Hold <kbd>Start</kbd>+<kbd>Back</kbd>+<kbd>LB</kbd>+<kbd>RB</kbd></td><td>End the stream</td></tr>
+  </tbody>
+</table>
+
+<h2>Pausing AWDL on macOS</h2>
+<p>AWDL (the radio behind AirDrop and Continuity) periodically takes the Wi-Fi card off-channel, which shows up
+  as regular stalls in a stream. The client can pause it while streaming. It asks for admin rights once per stream.</p>
+
+<h2>Wake-on-LAN</h2>
+<p>The client can wake a sleeping host with a Wake-on-LAN magic packet before connecting.</p>
+
+<h2>Client state</h2>
+<p>Identity, paired hosts and settings are stored in <code>state.json</code> in the platform data directory, for example
+  <code>~/Library/Application Support/com.moonlight-rs.Moonlight/</code>, with mode 0600 since it holds the client's private key.</p>

@@ -1,0 +1,40 @@
+<h2>Done</h2>
+<ol>
+  <li>Identity, pairing, discovery, app list and box art, launch and quit, settings UI</li>
+  <li>RTSP (encrypted) and the ENet control stream (AES-GCM v2), periodic ping, IDR requests, termination</li>
+  <li>Video: RTP → Reed-Solomon FEC (nanors-compatible) → depacketizer → VideoToolbox → gpui surface, zero copy</li>
+  <li>Audio (Opus multistream + cpal), input (keyboard, absolute and relative mouse, scroll, gamepads)</li>
+  <li>AV1, audio FEC (RS 4+2), Wake-on-LAN, box-art disk cache, ENet RTT in the stats overlay</li>
+  <li>Reference frame invalidation, SDL3 gamepads with rumble, FFmpeg decoder for Windows and Linux (D3D11VA and VAAPI with software fallback)</li>
+  <li>Zero-copy rendering on Windows (D3D11 textures) and GPU NV12 on Linux via patched gpui; captured mouse on Windows and X11; Windows cross-check in Docker</li>
+  <li><code>moonlight-host</code>: a Sunshine-compatible server with NvHTTP and server-side pairing, encrypted RTSP, ENet control,
+    capture → encode → Sunshine-layout packetizer with RS FEC, Opus with FEC and optional AES-CBC, input injection
+    and mDNS. Verified with this repo's client and moonlight-qt.</li>
+  <li>Host performance: capture thread with latest-frame handoff, GPU capture to VideoToolbox and NVENC/AMF, direct
+    VideoToolbox encoder with LTR-based invalidation, clock-driven audio, paced UDP sends, real-time thread priorities;
+    X11 text input; virtual gamepads on Windows and macOS</li>
+  <li>Client redesign with a design system shared with the host app, controller navigation, menu bar and in-stream
+    toolbar, auto-reconnect, learned auto bitrate, AWDL pause, CSV stats; host desktop app; per-display Desktop apps;
+    direct NVENC with RFI; HDR10 end to end; CI</li>
+  <li>Benchmarks and the transport work they drove: vectorised Reed-Solomon (NEON, AVX2, SSSE3), a single-buffer
+    packetizer, a vectorised start-code scan, video sends on their own thread, and the VideoToolbox low-latency fallback</li>
+</ol>
+
+<h2>Next</h2>
+<ul>
+  <li>Host video encryption (<code>SS_ENC_VIDEO</code>)</li>
+  <li>Touch and pen, controller motion sensors, touchpad, battery state, DualSense LEDs and adaptive triggers</li>
+  <li>Batched UDP I/O on Linux: <code>sendmmsg</code> / UDP GSO on the host and <code>recvmmsg</code> on clients</li>
+  <li>Reference frame invalidation for AMF, QSV and x264</li>
+  <li>Linux zero-copy capture (KMS or PipeWire DMA-BUF) and VAAPI encoding</li>
+  <li>Rumble from uinput pads on Linux and from the macOS HID pad</li>
+  <li>Parity for frames beyond four FEC blocks</li>
+</ul>
+
+<h2>Needs verification on real hardware</h2>
+<ul>
+  <li>Windows HDR desktop → NVENC Main10</li>
+  <li>HDR on Windows and Linux clients (the FFmpeg decode path is 8-bit today)</li>
+  <li>The AVX2 Reed-Solomon kernel outside CI</li>
+</ul>
+<p>Have hardware to test on? Reports are welcome in the <a href="https://github.com/arkits/moonlight-rs/issues">issue tracker</a>.</p>

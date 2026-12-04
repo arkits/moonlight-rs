@@ -1,0 +1,70 @@
+<p>moonlight-rs is built from source with Cargo. The Rust toolchain is pinned in <code>rust-toolchain.toml</code>,
+  so <a href="https://rustup.rs">rustup</a> installs the right version the first time you build.</p>
+
+<h2>Get the source</h2>
+<pre><code><span class="p">$ </span>git clone https://github.com/arkits/moonlight-rs
+<span class="p">$ </span>cd moonlight-rs</code></pre>
+
+<h2>Platform requirements</h2>
+<div class="tabs">
+  <div role="tablist" aria-label="Platform">
+    <button role="tab" type="button" data-tab="macos" aria-controls="req-macos" aria-selected="true">macOS</button>
+    <button role="tab" type="button" data-tab="windows" aria-controls="req-windows" aria-selected="false" tabindex="-1">Windows</button>
+    <button role="tab" type="button" data-tab="linux" aria-controls="req-linux" aria-selected="false" tabindex="-1">Linux</button>
+  </div>
+  <div role="tabpanel" id="req-macos">
+    <p>No extra dependencies. Metal shaders compile at runtime (the default <code>runtime_shaders</code> feature),
+      so Xcode's Metal toolchain isn't needed.</p>
+    <p>To precompile the shaders instead, install the Metal toolchain and build without default features:</p>
+    <pre><code><span class="p">$ </span>xcodebuild -downloadComponent MetalToolchain
+<span class="p">$ </span>cargo build --release --no-default-features</code></pre>
+    <p>The host needs <strong>Screen Recording</strong> and <strong>Accessibility</strong> permissions
+      (System Settings → Privacy &amp; Security).</p>
+  </div>
+  <div role="tabpanel" id="req-windows" hidden>
+    <ul>
+      <li><strong>FFmpeg 7.1 or newer</strong> development libraries (FFmpeg 9 is supported), found through
+        <code>FFMPEG_DIR</code> or pkg-config.</li>
+      <li>Virtual gamepads on the host need <a href="https://github.com/nefarius/ViGEmBus/releases">ViGEmBus</a>.</li>
+    </ul>
+    <pre><code><span class="p">&gt; </span>$env:FFMPEG_DIR = "C:\path\to\ffmpeg"
+<span class="p">&gt; </span>cargo build --release</code></pre>
+  </div>
+  <div role="tabpanel" id="req-linux" hidden>
+    <p>FFmpeg development packages, ALSA, Opus, libudev, libXtst and the X11/Wayland libraries gpui needs.
+      On Debian or Ubuntu (the same list CI uses in <code>ci/linux.Dockerfile</code>):</p>
+    <pre><code><span class="p">$ </span>sudo apt install build-essential cmake pkg-config clang libclang-dev \
+    libavcodec-dev libavutil-dev libavformat-dev libavdevice-dev libavfilter-dev libswscale-dev libva-dev \
+    libasound2-dev libopus-dev libudev-dev \
+    libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+    libxtst-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev</code></pre>
+    <p>Host gamepads need write access to <code>/dev/uinput</code>.</p>
+  </div>
+</div>
+
+<h2>Build and run</h2>
+<h3>Client</h3>
+<pre><code><span class="p">$ </span>cargo run -p moonlight-app --release           <span class="c"># binary: target/release/moonlight</span></code></pre>
+<p>To skip the UI and go straight into a stream on an already-paired host, pass the host name or IP and the app title:</p>
+<pre><code><span class="p">$ </span>cargo run -p moonlight-app --release -- stream MyPC Desktop</code></pre>
+
+<h3>Host</h3>
+<pre><code><span class="p">$ </span>cargo run -p moonlight-host-app --release      <span class="c"># desktop app</span>
+<span class="p">$ </span>cargo run -p moonlight-host --release          <span class="c"># headless CLI</span></code></pre>
+
+<div class="callout">
+  <span class="t">Use --release for streaming</span>
+  <p>The dev profile optimises the streaming crates and all dependencies, but a release build has more
+    headroom at high frame rates.</p>
+</div>
+
+<h2>Run the tests</h2>
+<pre><code><span class="p">$ </span>cargo test --workspace</code></pre>
+<p>More checks, including Docker-based Linux and Windows builds, are in <a href="{{root}}docs/development/">Development</a>.</p>
+
+<h2>Where state lives</h2>
+<p>The client keeps its identity, paired hosts and settings in <code>state.json</code> in the platform data
+  directory (mode 0600), for example <code>~/Library/Application Support/com.moonlight-rs.Moonlight/</code> on macOS.
+  Set <code>MOONLIGHT_STATE</code> to use a different file.</p>
+<p>The host keeps its state, including custom apps, in <code>host.json</code> in the platform config directory,
+  or wherever <code>MOONLIGHT_HOST_STATE</code> points.</p>
