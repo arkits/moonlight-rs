@@ -59,3 +59,135 @@ jobs:
       - uses: actions/checkout@v4
       - name: cargo check --target x86_64-pc-windows-gnu
         run: scripts/windows-check.sh
+
+  # Release binaries: built on every run so pull requests catch packaging
+  # breakage; published as the rolling `nightly` release only from main.
+
+  package-macos:
+    name: Package macOS (arm64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FFmpeg / Opus
+        run: brew install ffmpeg opus pkg-config dylibbundler
+      - name: Install Rust (pinned in rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Build
+        # SDL3's Cocoa backend has `@available(macOS 26.0, *)` checks, which on
+        # this runner's SDK compile to calls into compiler-rt
+        # (___isPlatformVersionAtLeast); link it explicitly.
+        run: |
+          export RUSTFLAGS="-C link-arg=$(xcrun clang --print-resource-dir)/lib/darwin/libclang_rt.osx.a"
+          cargo build --release --locked -p moonlight-app -p moonlight-host -p moonlight-host-app
+      - name: Bundle Homebrew libraries and archive
+        run: |
+          pkg=moonlight-rs-macos-arm64
+          mkdir -p "dist/$pkg"
+          cp target/release/{moonlight,moonlight-host,moonlight-host-app} "dist/$pkg/"
+          # Copy FFmpeg, Opus and their dependencies next to the binaries so
+          # the archive runs without Homebrew.
+          dylibbundler -cd -of -b -d "dist/$pkg/libs" -p @executable_path/libs/ \
+            -x "dist/$pkg/moonlight" -x "dist/$pkg/moonlight-host" -x "dist/$pkg/moonlight-host-app"
+          # Rewriting install names invalidates signatures; re-sign ad hoc.
+          codesign --force -s - "dist/$pkg"/libs/* "dist/$pkg"/moonlight*
+          if otool -L "dist/$pkg"/moonlight* "dist/$pkg"/libs/* | grep -E '/(opt/homebrew|usr/local)/'; then
+            echo "binaries still reference Homebrew libraries" >&2; exit 1
+          fi
+          "dist/$pkg/moonlight-host" --help >/dev/null
+          tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moonlight-rs-macos-arm64
+          path: dist/moonlight-rs-macos-arm64.tar.gz
+          if-no-files-found: error
+
+  package-linux:
+    name: Package Linux (x86_64, Docker)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: scripts/linux-release.sh
+      - name: Archive
+        run: |
+          pkg=moonlight-rs-linux-x86_64
+          mv dist/linux "dist/$pkg"
+          tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moonlight-rs-linux-x86_64
+          path: dist/moonlight-rs-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  package-windows:
+    name: Package Windows (x86_64)
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download FFmpeg (BtbN shared GPL build)
+        run: |
+          curl -sSL -o ff.zip https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip
+          unzip -q ff.zip -d /c/ && mv /c/ffmpeg-n8.1-* /c/ffmpeg && rm ff.zip
+          echo "FFMPEG_DIR=C:\\ffmpeg" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+          # audiopus_sys builds its bundled Opus with a CMakeLists that asks
+          # for CMake < 3.5, which CMake 4 refuses without this.
+          echo "CMAKE_POLICY_VERSION_MINIMUM=3.5" >> "$GITHUB_ENV"
+      - name: Install Rust (pinned in rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Build
+        run: cargo build --release --locked -p moonlight-app -p moonlight-host -p moonlight-host-app
+      - name: Archive with the FFmpeg DLLs
+        run: |
+          pkg=moonlight-rs-windows-x86_64
+          mkdir -p "dist/$pkg"
+          cp target/release/{moonlight,moonlight-host,moonlight-host-app}.exe "dist/$pkg/"
+          cp /c/ffmpeg/bin/*.dll "dist/$pkg/"
+          (cd dist && 7z a -tzip -bso0 "$pkg.zip" "$pkg")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moonlight-rs-windows-x86_64
+          path: dist/moonlight-rs-windows-x86_64.zip
+          if-no-files-found: error
+
+  publish-nightly:
+    name: Publish nightly release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Publish only builds whose tests passed.
+    needs: [macos, linux, linux-host-e2e, windows, package-macos, package-linux, package-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: moonlight-rs-*
+          merge-multiple: true
+          path: dist
+      - name: Move the nightly tag and upload binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag -f nightly "$GITHUB_SHA"
+          git push -f origin refs/tags/nightly
+          notes="Built automatically from main at ${GITHUB_SHA}.
+
+          - **macOS (Apple silicon):** unsigned. After extracting, run \`xattr -dr com.apple.quarantine moonlight-rs-macos-arm64\`.
+          - **Linux (x86_64):** needs FFmpeg 7, ALSA, libudev and libXtst shared libraries (Debian 13, Ubuntu 25.04 or newer).
+          - **Windows (x86_64):** FFmpeg DLLs included. Host gamepads need ViGEmBus."
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly --prerelease --title "Nightly" --notes "$notes"
+          else
+            gh release create nightly --prerelease --title "Nightly" --notes "$notes" --verify-tag
+          fi
+          gh release upload nightly dist/* --clobber
