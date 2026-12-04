@@ -1,0 +1,70 @@
+<p><code>moonlight-host</code> is a Sunshine-compatible server. Clients find it over mDNS or by IP and pair with a PIN,
+  the same way they would with Sunshine.</p>
+
+<h2>Desktop app</h2>
+<pre><code><span class="p">$ </span>cargo run -p moonlight-host-app --release</code></pre>
+<p>The desktop app shows:</p>
+<ul>
+  <li>host status</li>
+  <li>a PIN prompt when a device asks to pair</li>
+  <li>paired devices and apps</li>
+  <li>live session stats: resolution, fps, bitrate, encode time and recoveries</li>
+</ul>
+<p><strong>Start at login</strong> installs a LaunchAgent (macOS), a <code>Run</code> key (Windows) or an XDG autostart entry
+  (Linux), and starts the app hidden.</p>
+
+<h2>CLI</h2>
+<pre><code><span class="p">$ </span>moonlight-host                                <span class="c"># stream this machine's screen</span>
+<span class="p">$ </span>moonlight-host --capture test --audio tone    <span class="c"># test pattern + 440 Hz tone</span>
+<span class="p">$ </span>moonlight-host --pin 1234                     <span class="c"># fixed PIN for unattended pairing</span>
+<span class="p">$ </span>moonlight-host pin 1234                       <span class="c"># enter a PIN into a running host</span>
+<span class="p">$ </span>moonlight-host unpair-all                     <span class="c"># forget every client</span></code></pre>
+
+<h3>Options</h3>
+<table>
+  <thead><tr><th>Option</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>--capture screen|test|noise</code></td><td>Screen capture, a test pattern sized to the client, or the pattern with a strip of noise. Noise is incompressible, so the encoder uses its whole bitrate; use it for benchmarks.</td></tr>
+    <tr><td><code>--display DEV</code></td><td>Capture device override, e.g. <code>"Capture screen 1"</code> (macOS AVFoundation) or <code>:1</code> (X11)</td></tr>
+    <tr><td><code>--audio default|silence|tone|NAME</code></td><td><code>default</code> is the system mix on Windows (WASAPI loopback) and silence elsewhere. <code>NAME</code> picks any input device whose name contains it (BlackHole, a PulseAudio monitor, …).</td></tr>
+    <tr><td><code>--name NAME</code></td><td>Name shown to clients (defaults to the hostname)</td></tr>
+    <tr><td><code>--pin PIN</code></td><td>Accept pairing with this fixed PIN</td></tr>
+  </tbody>
+</table>
+
+<h3>Subcommands</h3>
+<table>
+  <thead><tr><th>Command</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>pin PIN</code></td><td>Send a pairing PIN to the running host</td></tr>
+    <tr><td><code>unpair-all</code></td><td>Forget every paired client</td></tr>
+  </tbody>
+</table>
+
+<h2>Pairing</h2>
+<p>When a client asks to pair it shows a PIN. Type it into the host terminal or the desktop app. With
+  <code>--pin</code>, the host accepts that PIN without a prompt.</p>
+
+<h2>Audio on macOS and Linux</h2>
+<p>Only Windows has a built-in system-audio loopback. On macOS, route audio through a loopback device such as
+  BlackHole and select it with <code>--audio BlackHole</code>. On Linux, pick a PulseAudio or PipeWire monitor source by name.</p>
+
+<h2>Reading the host log</h2>
+<p>While streaming, the host logs a line every 5 seconds:</p>
+<pre><code>video fps=60 encode_ms=… packetize_ms=… send_ms=… mbps=… keyframes=… recoveries=…</code></pre>
+<p>Check that line first when a stream stutters. See <a href="{{root}}docs/troubleshooting/">Troubleshooting</a>.</p>
+
+<h2>Network ports</h2>
+<p>The host listens on the standard GameStream ports. Open them in any firewall between client and host:</p>
+<table>
+  <thead><tr><th>Port</th><th>Protocol</th><th>Use</th></tr></thead>
+  <tbody>
+    <tr><td><code>47984</code></td><td>TCP</td><td>NvHTTP over mutual TLS</td></tr>
+    <tr><td><code>47989</code></td><td>TCP</td><td>NvHTTP (server info, pairing)</td></tr>
+    <tr><td><code>48010</code></td><td>TCP</td><td>RTSP session setup</td></tr>
+    <tr><td><code>47998</code></td><td>UDP</td><td>Video</td></tr>
+    <tr><td><code>47999</code></td><td>UDP</td><td>Control and input (ENet)</td></tr>
+    <tr><td><code>48000</code></td><td>UDP</td><td>Audio</td></tr>
+    <tr><td><code>5353</code></td><td>UDP</td><td>mDNS discovery</td></tr>
+  </tbody>
+</table>

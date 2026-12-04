@@ -1,0 +1,45 @@
+<h2>Video</h2>
+<table>
+  <thead><tr><th></th><th>Capture</th><th>Encode</th><th>Path to encoder</th></tr></thead>
+  <tbody>
+    <tr><td>macOS</td><td>ScreenCaptureKit, scaled and converted to NV12 or 10-bit IOSurfaces by WindowServer (AVFoundation fallback)</td><td>VideoToolbox, driven directly</td><td>Zero-copy</td></tr>
+    <tr><td>Windows</td><td>DXGI desktop duplication + <code>scale_d3d11</code> on the GPU (<code>gdigrab</code> fallback)</td><td>Direct NVENC; FFmpeg AMF, QSV or software</td><td>Zero-copy with NVENC and AMF</td></tr>
+    <tr><td>Linux</td><td><code>x11grab</code></td><td>Direct NVENC (CUDA); FFmpeg AMF, QSV, x264, x265 or SVT-AV1</td><td>CPU colour conversion</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li>Capture runs on its own thread and only the newest frame is encoded. When the screen doesn't change, the last
+    frame is re-sent at 4 fps so clients never see a dead stream.</li>
+  <li>Encoders are probed at startup, and every codec found (H.264, HEVC, AV1, HEVC Main10) is advertised to clients.</li>
+  <li>Streams use Sunshine's wire format: 20&nbsp;% Reed-Solomon FEC in up to four blocks per frame, paced UDP sends,
+    Opus CBR with 4+2 audio FEC on a steady 5 ms clock, AES-GCM control, encrypted RTSP, and AES-CBC audio when
+    the client asks for it.</li>
+</ul>
+<p>Set <code>MOONLIGHT_HOST_FFMPEG_ENCODER=1</code> to skip the direct VideoToolbox and NVENC encoders and go through FFmpeg.</p>
+
+<h2>Loss recovery</h2>
+<p>VideoToolbox (with long-term references) and direct NVENC (<code>NvEncInvalidateRefFrames</code>) support reference
+  frame invalidation. When a client reports lost frames, the next frame predicts from a reference the client is known
+  to have. The other encoders answer with a keyframe.</p>
+
+<h3>VideoToolbox low-latency fallback</h3>
+<p>VideoToolbox's low-latency mode, the one with long-term references, takes longer per frame than its standard mode.
+  If it can't keep up with the frame rate (4K60 or 1080p120 on an M3 Pro), the host switches to standard mode
+  mid-stream and logs a warning. Loss is then repaired with keyframes.</p>
+
+<h2>HDR</h2>
+<p>HEVC Main10 with BT.2020 primaries and the PQ transfer function, from VideoToolbox (ScreenCaptureKit HDR on
+  macOS 15 and later) and NVENC (10-bit desktop duplication). The host sends the HDR mode and metadata to the client.</p>
+<div class="callout warn"><span class="t">Not yet verified</span><p>NVENC Main10 from a real Windows HDR desktop hasn't been tested on hardware.</p></div>
+
+<h2>Input</h2>
+<table>
+  <thead><tr><th></th><th>Keyboard and mouse</th><th>Gamepads</th></tr></thead>
+  <tbody>
+    <tr><td>macOS</td><td>CoreGraphics (grant Accessibility)</td><td>Virtual HID gamepad; needs Apple's <code>com.apple.developer.hid.virtual.device</code> entitlement. Unsigned builds ignore gamepads and log a warning.</td></tr>
+    <tr><td>Windows</td><td><code>SendInput</code></td><td>Virtual Xbox 360 pads through ViGEmBus, with rumble sent back to the client</td></tr>
+    <tr><td>Linux</td><td>XTest on X11</td><td>Virtual Xbox 360 pads through uinput (needs write access to <code>/dev/uinput</code>)</td></tr>
+  </tbody>
+</table>
+<p>On X11, characters missing from the keyboard layout are typed through temporarily remapped keycodes.</p>
+<p>Set <code>MOONLIGHT_HOST_NO_INPUT=1</code> to stream without injecting any input.</p>

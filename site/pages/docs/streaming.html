@@ -1,0 +1,49 @@
+<h2>Toolbar and menu</h2>
+<p>Move the pointer to the top edge of the window to show the stream toolbar: Disconnect, Quit app, Stats, Log,
+  Capture mouse and Full screen. Every command is also in the <strong>Stream</strong> menu.</p>
+
+<h2>Shortcuts</h2>
+<table>
+  <thead><tr><th>Shortcut</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd></td><td>Disconnect (the app keeps running on the host)</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Disconnect and quit the app on the host</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Statistics overlay (frame time, bitrate, RTT and fps graphs)</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></td><td>Start or stop logging stats to <code>stats/stream-&lt;time&gt;.csv</code> in the app data directory</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Toggle mouse capture (relative mode)</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></td><td>Toggle full screen</td></tr>
+    <tr><td>Hold <kbd>Start</kbd>+<kbd>Back</kbd>+<kbd>LB</kbd>+<kbd>RB</kbd></td><td>End the stream from a controller</td></tr>
+  </tbody>
+</table>
+
+<h2>Frame pacing</h2>
+<p>Frame pacing is on by default. It holds one extra decoded frame, so two frames that arrive together are shown on
+  consecutive refreshes instead of one being dropped. It adds at most one refresh of latency, and only while frames
+  are arriving in bursts.</p>
+
+<h2>Stats overlay</h2>
+<p>The overlay graphs frame time, bitrate, round-trip time and frame rate as the stream runs. Round-trip time comes
+  from the ENet control channel.</p>
+
+<h2>Stats logs</h2>
+<p>Turn on the stats log in Settings, with the shortcut above, or with <code>MOONLIGHT_STATS_LOG=1</code>. It writes one
+  CSV row per second with:</p>
+<ul>
+  <li>received, decoded and shown fps, and Mbps</li>
+  <li>host encode time, network + decode latency, and RTT</li>
+  <li>frame-time p50, p99 and max</li>
+  <li>loss and FEC counters</li>
+  <li>host-side frame gaps, which tell an idle host apart from a network stall</li>
+</ul>
+
+<h2>Loss and recovery</h2>
+<p>Video packets carry Reed-Solomon parity, so most loss is repaired without a retransmit. When a frame can't be
+  recovered, the client asks the host to invalidate the references it's missing. Encoders that support it (on moonlight-host,
+  VideoToolbox and direct NVENC) answer with a small P-frame predicted from a frame the client has,
+  instead of a full keyframe.</p>
+<p>To try this on a clean network, drop a share of video packets on purpose:</p>
+<pre><code><span class="p">$ </span>MOONLIGHT_SIM_VIDEO_LOSS=5 cargo run -p moonlight-app --release</code></pre>
+
+<h2>Auto-reconnect and bitrate</h2>
+<p>If the connection drops, the client reconnects on its own. The automatic bitrate setting learns from previous
+  sessions with the same host.</p>

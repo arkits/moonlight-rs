@@ -1,0 +1,178 @@
+<main id="main">
+<section class="hero">
+  <div class="graticule" aria-hidden="true"></div>
+  <div class="moon" aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="hero-copy">
+      <div class="tally rise"><span class="lamp"></span>GameStream, reimplemented<span class="opt"> <span class="sep">/</span> Rust <span class="sep">/</span> GPL-3.0</span></div>
+      <h1 class="rise d1">Game streaming,<br><em>both ends,</em><br>in Rust.</h1>
+      <p class="lede rise d2">
+        A <strong>Moonlight client</strong> and a <strong>Sunshine-compatible host</strong>, built on one
+        Rust implementation of the GameStream protocol. Hardware decode, zero-copy rendering, HDR10,
+        and no moonlight-common-c.
+      </p>
+      <div class="cta rise d3">
+        <a class="btn primary" href="{{root}}docs/installation/">Get started
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
+        <a class="btn" href="{{root}}docs/">Read the docs</a>
+        <pre><code><span class="p">$ </span>git clone https://github.com/arkits/moonlight-rs</code></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="signal rise d4" id="signal">
+    <div class="caption">Video stream, simulated
+      <span class="key"><span><i class="d"></i>data</span><span><i class="p"></i>parity</span><span><i class="l"></i>lost</span></span></div>
+    <div class="readout" aria-hidden="true">
+      <span>frames<b data-k="frames">0</b></span>
+      <span>lost<b data-k="lost">0</b></span>
+      <span class="rec">rebuilt<b data-k="rec">0</b></span>
+      <span class="opt">ref. invalidations<b data-k="rfi">0</b></span>
+    </div>
+    <canvas role="img" aria-label="Animation of video packets crossing a lossy network. Reed-Solomon parity packets rebuild lost ones at the client; when too many are lost, the client asks the host to invalidate the reference frame."></canvas>
+    <div class="zones" aria-hidden="true">
+      <div><b>Host</b> · encode → FEC<span class="opt"> · VideoToolbox / NVENC</span></div>
+      <div><b>Wire</b> · UDP 47998</div>
+      <div><b>Client</b> · reassemble → decode</div>
+    </div>
+  </div>
+</section>
+
+<div class="wrap">
+  <section class="block">
+    <div class="sec-label"><span class="no">01</span><span>Measurements</span><span class="rule"></span><span>M3 Pro · loopback · HEVC</span></div>
+    <div class="section-head">
+      <h2>Measured, not <em>promised.</em></h2>
+      <p>The transport was rebuilt around a benchmark harness: vectorised Reed-Solomon, a packetizer that builds
+        packets and parity in one buffer, and sends on their own thread. What's left is almost all hardware encode time.</p>
+    </div>
+    <div class="meters reveal">
+      <div class="meter">
+        <div class="k">Packetize + FEC, one 4K60 frame at 80 Mbps</div>
+        <div class="v">0.10<small>ms</small></div>
+        <div class="bars">
+          <div class="bar"><span>before</span><span class="track"><span class="fill" style="width:100%"></span></span><span class="n">4.3 ms</span></div>
+          <div class="bar after"><span>after</span><span class="track"><span class="fill" style="width:2.3%"></span></span><span class="n">0.10 ms</span></div>
+        </div>
+      </div>
+      <div class="meter">
+        <div class="k">Packetize + FEC, a 1 MB keyframe</div>
+        <div class="v">0.84<small>ms</small></div>
+        <div class="bars">
+          <div class="bar"><span>before</span><span class="track"><span class="fill" style="width:100%"></span></span><span class="n">49 ms</span></div>
+          <div class="bar after"><span>after</span><span class="track"><span class="fill" style="width:1.7%"></span></span><span class="n">0.84 ms</span></div>
+        </div>
+      </div>
+      <div class="meter">
+        <div class="k">4K60 stream, capture → decoder, now at a full 60 fps (was 34)</div>
+        <div class="v">17.9<small>ms</small></div>
+        <div class="bars">
+          <div class="bar"><span>before</span><span class="track"><span class="fill" style="width:100%"></span></span><span class="n">29.5 ms</span></div>
+          <div class="bar after"><span>after</span><span class="track"><span class="fill" style="width:60.7%"></span></span><span class="n">17.9 ms</span></div>
+        </div>
+      </div>
+      <div class="meter">
+        <div class="k">Input, client send → host input thread (median)</div>
+        <div class="v">0.3<small>ms</small></div>
+        <div class="bars">
+          <div class="bar"><span>before</span><span class="track"><span class="fill" style="width:100%"></span></span><span class="n">1.2 ms</span></div>
+          <div class="bar after"><span>after</span><span class="track"><span class="fill" style="width:25%"></span></span><span class="n">0.3 ms</span></div>
+        </div>
+      </div>
+    </div>
+    <p class="meters-note">Lower is better. Every number, with method and caveats, is on the <a href="{{root}}docs/performance/">Performance</a> page.</p>
+  </section>
+
+  <section class="block">
+    <div class="sec-label"><span class="no">02</span><span>Two apps</span><span class="rule"></span><span>One protocol stack</span></div>
+    <div class="section-head">
+      <h2>Receive. <em>Transmit.</em></h2>
+      <p>Each side works with the existing ecosystem. Point the client at Sunshine or GeForce Experience,
+        or stream this machine to moonlight-qt and the Moonlight mobile apps.</p>
+    </div>
+    <div class="halves">
+      <div class="half">
+        <span class="badge" aria-hidden="true">rx</span>
+        <h3>Client</h3>
+        <div class="bin">moonlight</div>
+        <p class="sub">A gpui desktop app with hardware decode and zero-copy rendering.</p>
+        <ul>
+          <li>H.264, HEVC and AV1, with FEC recovery and reference frame invalidation</li>
+          <li>HDR10 on macOS with extended dynamic range, tone-mapped to the display</li>
+          <li>Opus stereo and surround; SDL3 gamepads with rumble and trigger rumble</li>
+          <li>Auto-reconnect, learned auto bitrate, frame pacing, stats overlay and CSV logs</li>
+          <li>Couch mode: drive the whole UI from a controller</li>
+        </ul>
+        <div class="run"><pre><code><span class="p">$ </span>cargo run -p moonlight-app --release</code></pre></div>
+      </div>
+      <div class="half">
+        <span class="badge" aria-hidden="true">tx</span>
+        <h3>Host</h3>
+        <div class="bin">moonlight-host</div>
+        <p class="sub">Streams this machine's screen, audio and input to any Moonlight client.</p>
+        <ul>
+          <li>ScreenCaptureKit → VideoToolbox, or DXGI → direct NVENC, without copies</li>
+          <li>Every display shows up as its own app; custom apps in <code>host.json</code></li>
+          <li>Loss repaired from a known-good reference instead of a keyframe</li>
+          <li>Keyboard, mouse and virtual Xbox 360 gamepads with rumble</li>
+          <li>A desktop app with pairing prompts and live stats, or a headless CLI</li>
+        </ul>
+        <div class="run"><pre><code><span class="p">$ </span>cargo run -p moonlight-host-app --release</code></pre></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block">
+    <div class="sec-label"><span class="no">03</span><span>The protocol</span><span class="rule"></span><span>No moonlight-common-c</span></div>
+    <div class="section-head">
+      <h2>All of GameStream, <em>rewritten.</em></h2>
+      <p>Pairing, encrypted RTSP, ENet control, RTP video and audio with Reed-Solomon FEC, and input.
+        The pairing state machines for both sides are sans-IO and tested against each other.</p>
+    </div>
+    <div class="ports">
+      <div class="port-row"><span class="pn">47984<small>TCP</small></span><span class="n">NvHTTP</span><span class="d">Server info, app list, box art, launch and quit, over mutual TLS with a pinned certificate. Pairing runs over plain HTTP on 47989: five round-trips keyed by the PIN.</span></div>
+      <div class="port-row"><span class="pn">48010<small>TCP</small></span><span class="n">RTSP</span><span class="d">Encrypted session setup: OPTIONS, DESCRIBE, SETUP, ANNOUNCE, PLAY.</span></div>
+      <div class="port-row"><span class="pn">47999<small>UDP</small></span><span class="n">Control</span><span class="d">ENet with AES-GCM: IDR and loss reports, HDR metadata, rumble, input, termination.</span></div>
+      <div class="port-row"><span class="pn">47998<small>UDP</small></span><span class="n">Video</span><span class="d">RTP with 20&nbsp;% Reed-Solomon parity in up to four blocks per frame, vectorised for NEON, AVX2 and SSSE3.</span></div>
+      <div class="port-row"><span class="pn">48000<small>UDP</small></span><span class="n">Audio</span><span class="d">Opus multistream on a steady 5&nbsp;ms clock, 4+2 audio FEC, optional AES-CBC.</span></div>
+    </div>
+  </section>
+
+  <section class="block">
+    <div class="sec-label"><span class="no">04</span><span>Platforms</span><span class="rule"></span><span>Status</span></div>
+    <div class="section-head">
+      <h2>Where it runs <em>today.</em></h2>
+      <p>macOS is the daily driver on both sides. Windows and Linux build and test in CI, and the
+        Windows host has been run on real NVIDIA hardware.</p>
+    </div>
+    <div class="table-wrap"><table class="matrix">
+      <thead><tr><th></th><th>macOS</th><th>Windows</th><th>Linux</th></tr></thead>
+      <tbody>
+        <tr><td>Client</td>
+          <td><span class="st"><span class="pip ok"></span>Streams end to end from Sunshine</span></td>
+          <td><span class="st"><span class="pip ci"></span>Cross type-checked in CI; zero-copy D3D11</span></td>
+          <td><span class="st"><span class="pip ci"></span>Type-checked and unit-tested in CI</span></td></tr>
+        <tr><td>Host</td>
+          <td><span class="st"><span class="pip ok"></span>Streams end to end (ScreenCaptureKit + VideoToolbox)</span></td>
+          <td><span class="st"><span class="pip part"></span>Builds natively; NVENC tested on an RTX 4070&nbsp;Ti</span></td>
+          <td><span class="st"><span class="pip part"></span>End-to-end tested on Xvfb in CI</span></td></tr>
+      </tbody>
+    </table></div>
+    <div class="legend">
+      <span><span class="pip ok"></span>Used end to end</span>
+      <span><span class="pip part"></span>Tested end to end on hardware or in CI</span>
+      <span><span class="pip ci"></span>Builds and passes unit tests in CI</span>
+    </div>
+  </section>
+
+  <div class="closing">
+    <div class="graticule" aria-hidden="true"></div>
+    <div>
+      <h2>Stream by <em>moonlight.</em></h2>
+      <p>The toolchain is pinned, so <code>rustup</code> fetches the right one. On macOS there's nothing else to install:
+        build the host, build the client, pair, play.</p>
+    </div>
+    <a class="btn primary" href="{{root}}docs/first-stream/">Your first stream</a>
+  </div>
+</div>
+</main>

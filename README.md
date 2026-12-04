@@ -15,6 +15,8 @@ RTP video/audio with Reed-Solomon FEC, and input. There's no moonlight-common-c,
 host share one implementation. Protocol notes and the roadmap are in
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
+**Website and docs:** https://arkits.github.io/moonlight-rs/
+
 ## Status
 
 | | macOS | Windows | Linux |

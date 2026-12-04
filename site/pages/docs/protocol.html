@@ -1,0 +1,69 @@
+<p>These notes come from reading <a href="https://github.com/moonlight-stream/moonlight-qt">moonlight-qt</a> and its core
+  library moonlight-common-c. moonlight-rs replaces both: <code>moonlight-client</code> takes over from the Qt backend and
+  <code>moonlight-stream</code> from moonlight-common-c. moonlight-common-c isn't linked because the host needs the same
+  protocol in Rust anyway.</p>
+
+<h2>Overview</h2>
+<table>
+  <thead><tr><th>Layer</th><th>Transport</th><th>Crate</th></tr></thead>
+  <tbody>
+    <tr><td>NvHTTP</td><td>TCP 47989, TLS 47984</td><td><code>moonlight-client::http</code>, <code>moonlight-host</code></td></tr>
+    <tr><td>Pairing</td><td>over NvHTTP</td><td><code>moonlight-common::pairing</code></td></tr>
+    <tr><td>RTSP</td><td>TCP 48010</td><td><code>moonlight-stream</code>, <code>moonlight-host</code></td></tr>
+    <tr><td>Control + input</td><td>ENet, UDP 47999</td><td><code>moonlight-stream</code>, <code>moonlight-host</code></td></tr>
+    <tr><td>Video</td><td>RTP, UDP 47998</td><td><code>moonlight-stream</code>, <code>moonlight-host</code></td></tr>
+    <tr><td>Audio</td><td>RTP, UDP 48000</td><td><code>moonlight-stream</code>, <code>moonlight-host</code></td></tr>
+  </tbody>
+</table>
+
+<h2>GameStream HTTP API</h2>
+<ul>
+  <li>HTTP on 47989 (no auth) serves <code>serverinfo</code> and <code>pair</code>. HTTPS on <code>HttpsPort</code> (47984) uses
+    <strong>mutual TLS</strong>: the client presents its self-signed certificate, and the server certificate is
+    <strong>pinned</strong> (no CA, no hostname check).</li>
+  <li>Every request carries <code>uniqueid=&lt;client id&gt;&amp;uuid=&lt;random&gt;</code>. GFE gets the fixed id
+    <code>0123456789ABCDEF</code>; Sunshine gets the real id.</li>
+  <li>Every response is <code>&lt;root status_code="200"&gt;…</code>. <code>serverinfo</code> is tried over HTTPS first and falls
+    back to HTTP on 401, as moonlight-qt does.</li>
+  <li>Endpoints: <code>serverinfo</code>, <code>pair</code>, <code>unpair</code>, <code>applist</code>,
+    <code>appasset?appid&amp;AssetType=2&amp;AssetIdx=0</code> (PNG), <code>launch</code>/<code>resume</code>
+    (<code>mode=WxHxFPS</code>, <code>rikey</code>/<code>rikeyid</code>, <code>surroundAudioInfo</code>, <code>corever=1</code>, …, which
+    returns <code>sessionUrl0</code>), and <code>cancel</code>.</li>
+</ul>
+
+<h2>Pairing</h2>
+<p>Five round-trips, keyed by AES-128-ECB(<code>H(salt ‖ PIN)[..16]</code>), where H is SHA-256 for Gen 7+ servers and
+  SHA-1 before that. The full table is in the <code>moonlight-common::pairing</code> module docs. The client and server
+  state machines are both sans-IO and tested end to end against each other, including the wrong-PIN case.</p>
+
+<h2>Streaming</h2>
+<ol>
+  <li><strong>RTSP</strong> (TCP 48010, encrypted with <code>corever=1</code>): OPTIONS → DESCRIBE → SETUP audio/video/control
+    → ANNOUNCE (client SDP: bitrate, packet size, codecs, FEC, …) → PLAY.</li>
+  <li><strong>Control</strong> (ENet over UDP 47999, AES-GCM): IDR requests, loss stats, HDR metadata, rumble, termination.
+    Input packets travel here too.</li>
+  <li><strong>Video</strong> (RTP over UDP 47998): Reed-Solomon FEC (nanors-compatible) → frame reassembly → Annex-B access
+    units → hardware decoder.</li>
+  <li><strong>Audio</strong> (RTP over UDP 48000): FEC → Opus (multistream for 5.1 and 7.1) → output.</li>
+</ol>
+
+<h2>Design choices</h2>
+<ul>
+  <li>One dedicated OS thread per receive socket, with lock-free SPSC hand-off. No async executor on the hot path.</li>
+  <li>Hardware decode everywhere: VideoToolbox, D3D11VA and VAAPI.</li>
+  <li>Zero-copy present: the decoded <code>CVPixelBuffer</code>/<code>IOSurface</code> (or the D3D11 equivalent) goes straight
+    to the GPU compositor without a CPU readback, through a custom gpui surface element. The patched gpui crates
+    in <code>third_party/</code> add video surfaces and HDR.</li>
+  <li>Raw input is sent from its own thread, not routed through UI events.</li>
+  <li>Reed-Solomon is vectorised for NEON, AVX2 and SSSE3, and the host's packetizer builds packets and parity in one buffer.</li>
+</ul>
+
+<h2>Known gaps</h2>
+<ul>
+  <li>Host video encryption (<code>SS_ENC_VIDEO</code>): the host advertises control and audio encryption only, so video
+    is sent in the clear even to clients that ask for it.</li>
+  <li>Touch and pen events, controller motion sensors, touchpad, battery state, DualSense LEDs and adaptive triggers
+    are in the protocol but not implemented on either side.</li>
+  <li>Frames beyond four FEC blocks (about 1.2 MB at 20&nbsp;% parity) are sent without parity, and a block over 1023
+    packets overflows the header field. Both only happen on extreme keyframes.</li>
+</ul>

@@ -1,0 +1,44 @@
+<p>This walks through streaming one machine to another with both halves of moonlight-rs. If you already run
+  Sunshine, skip to step 3: the client talks to it the same way.</p>
+
+<ol class="steps">
+  <li><strong>Start a host</strong>
+    <p>On the machine you want to stream <em>from</em>, start the host. The desktop app shows status, pairing
+      prompts and live session stats; the CLI is the same host without a window.</p>
+    <pre><code><span class="p">$ </span>cargo run -p moonlight-host-app --release
+<span class="c"># or, headless:</span>
+<span class="p">$ </span>cargo run -p moonlight-host --release</code></pre>
+    <p>On macOS, grant Screen Recording and Accessibility when asked. To check the pipeline before granting
+      anything, stream a test pattern and a 440 Hz tone instead of the screen:</p>
+    <pre><code><span class="p">$ </span>cargo run -p moonlight-host --release -- --capture test --audio tone</code></pre>
+  </li>
+  <li><strong>Start the client</strong>
+    <p>On the machine you want to stream <em>to</em>:</p>
+    <pre><code><span class="p">$ </span>cargo run -p moonlight-app --release</code></pre>
+    <p>Hosts on the local network appear through mDNS. If yours doesn't, add it by IP address. A sleeping host
+      that supports it can be woken with Wake-on-LAN.</p>
+  </li>
+  <li><strong>Pair</strong>
+    <p>Select the host. The client shows a PIN. Type it into the host's desktop app, or into the
+      terminal running the CLI. You can also send it to a running host from another shell:</p>
+    <pre><code><span class="p">$ </span>moonlight-host pin 1234</code></pre>
+    <p>For unattended machines, start the host with a fixed PIN instead: <code>moonlight-host --pin 1234</code>.
+      Pairing only happens once per client; the host remembers it.</p>
+  </li>
+  <li><strong>Launch an app</strong>
+    <p>The app list shows every display as its own <em>Desktop</em> app, plus any custom apps you've configured.
+      Pick one to start streaming. Box art is cached on disk.</p>
+  </li>
+  <li><strong>End the stream</strong>
+    <p>Move the pointer to the top edge for the stream toolbar, or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd>
+      to disconnect and leave the app running. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> also quits
+      it on the host. On a controller, hold <kbd>Start</kbd>+<kbd>Back</kbd>+<kbd>LB</kbd>+<kbd>RB</kbd>.</p>
+  </li>
+</ol>
+
+<h2>Next</h2>
+<ul>
+  <li><a href="{{root}}docs/streaming/">While streaming</a>: every shortcut, the stats overlay and stats logs.</li>
+  <li><a href="{{root}}docs/apps/">Apps &amp; displays</a>: add Steam Big Picture or any other command as an app.</li>
+  <li><a href="{{root}}docs/troubleshooting/">Troubleshooting</a>: if the stream stutters or input doesn't work.</li>
+</ul>
