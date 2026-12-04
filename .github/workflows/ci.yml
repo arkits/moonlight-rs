@@ -76,7 +76,12 @@ jobs:
         with:
           key: release
       - name: Build
-        run: cargo build --release --locked -p moonlight-app -p moonlight-host -p moonlight-host-app
+        # SDL3's Cocoa backend has `@available(macOS 26.0, *)` checks, which on
+        # this runner's SDK compile to calls into compiler-rt
+        # (___isPlatformVersionAtLeast); link it explicitly.
+        run: |
+          export RUSTFLAGS="-C link-arg=$(xcrun clang --print-resource-dir)/lib/darwin/libclang_rt.osx.a"
+          cargo build --release --locked -p moonlight-app -p moonlight-host -p moonlight-host-app
       - name: Bundle Homebrew libraries and archive
         run: |
           pkg=moonlight-rs-macos-arm64
