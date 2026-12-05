@@ -182,12 +182,29 @@ jobs:
           git push -f origin refs/tags/nightly
           notes="Built automatically from main at ${GITHUB_SHA}.
 
-          - **macOS (Apple silicon):** unsigned. After extracting, run \`xattr -dr com.apple.quarantine moonlight-rs-macos-arm64\`.
-          - **Linux (x86_64):** needs FFmpeg 7, ALSA, libudev and libXtst shared libraries (Debian 13, Ubuntu 25.04 or newer).
-          - **Windows (x86_64):** FFmpeg DLLs included. Host gamepads need ViGEmBus."
+          **Install or update** (installs to \`~/.local/share/moonlight-rs\` with commands in \`~/.local/bin\`):
+
+          \`\`\`sh
+          curl -fsSL https://arkits.github.io/moonlight-rs/install.sh | sh
+          \`\`\`
+
+          On Windows, in PowerShell:
+
+          \`\`\`powershell
+          irm https://arkits.github.io/moonlight-rs/install.ps1 | iex
+          \`\`\`
+
+          Or download an archive below. Full instructions: https://arkits.github.io/moonlight-rs/docs/installation/
+
+          - **macOS (Apple silicon):** unsigned. If you download it in a browser, run \`xattr -dr com.apple.quarantine moonlight-rs-macos-arm64\` after extracting.
+          - **Linux (x86_64):** needs FFmpeg 7, ALSA, Opus, libudev and libXtst shared libraries (Debian 13, Ubuntu 25.04 or newer).
+          - **Windows (x86_64):** FFmpeg DLLs included. Host gamepads need ViGEmBus.
+
+          Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`."
           if gh release view nightly >/dev/null 2>&1; then
             gh release edit nightly --prerelease --title "Nightly" --notes "$notes"
           else
             gh release create nightly --prerelease --title "Nightly" --notes "$notes" --verify-tag
           fi
+          (cd dist && sha256sum moonlight-rs-* > SHA256SUMS && cat SHA256SUMS)
           gh release upload nightly dist/* --clobber

@@ -87,6 +87,8 @@ machines are sans-IO and tested end-to-end against each other, including the wro
     vectorised Reed-Solomon (NEON / AVX2 / SSSE3), a packetizer that builds packets and parity
     in one buffer, a lazy vectorised start-code scan, video sends on their own thread, and a
     VideoToolbox fallback from low-latency to standard mode when the frame rate needs it
+12. ✅ Host video encryption (`SS_ENC_VIDEO`): every packet AES-GCM sealed behind a 32-byte
+    prefix, requested from clients outside the local network by default (`--encrypt-video`)
 
 ### Where the time goes
 
@@ -114,8 +116,6 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
 
 ## TODO
 
-- Host video encryption (`SS_ENC_VIDEO`): the host advertises control and audio encryption
-  only, so video is sent in the clear even to clients that ask for it.
 - Input the protocol has but neither side implements: touch and pen events, controller motion
   sensors, touchpad, battery state, DualSense LEDs and adaptive triggers.
 - Batched UDP I/O: `sendmmsg` / UDP GSO on the Linux host and `recvmmsg` on Linux clients

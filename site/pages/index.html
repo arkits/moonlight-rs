@@ -12,10 +12,10 @@
         and no moonlight-common-c.
       </p>
       <div class="cta rise d3">
-        <a class="btn primary" href="{{root}}docs/installation/">Get started
+        <a class="btn primary" href="{{root}}docs/installation/">Install
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></a>
         <a class="btn" href="{{root}}docs/">Read the docs</a>
-        <pre><code><span class="p">$ </span>git clone https://github.com/arkits/moonlight-rs</code></pre>
+        <pre><code><span class="p">$ </span>curl -fsSL https://arkits.github.io/moonlight-rs/install.sh | sh</code></pre>
       </div>
     </div>
   </div>
@@ -103,7 +103,7 @@
           <li>Auto-reconnect, learned auto bitrate, frame pacing, stats overlay and CSV logs</li>
           <li>Couch mode: drive the whole UI from a controller</li>
         </ul>
-        <div class="run"><pre><code><span class="p">$ </span>cargo run -p moonlight-app --release</code></pre></div>
+        <div class="run"><pre><code><span class="p">$ </span>moonlight</code></pre></div>
       </div>
       <div class="half">
         <span class="badge" aria-hidden="true">tx</span>
@@ -117,7 +117,7 @@
           <li>Keyboard, mouse and virtual Xbox 360 gamepads with rumble</li>
           <li>A desktop app with pairing prompts and live stats, or a headless CLI</li>
         </ul>
-        <div class="run"><pre><code><span class="p">$ </span>cargo run -p moonlight-host-app --release</code></pre></div>
+        <div class="run"><pre><code><span class="p">$ </span>moonlight-host-app</code></pre></div>
       </div>
     </div>
   </section>
@@ -169,8 +169,8 @@
     <div class="graticule" aria-hidden="true"></div>
     <div>
       <h2>Stream by <em>moonlight.</em></h2>
-      <p>The toolchain is pinned, so <code>rustup</code> fetches the right one. On macOS there's nothing else to install:
-        build the host, build the client, pair, play.</p>
+      <p>One command installs a nightly build on macOS, Windows or Linux:
+        start the host, start the client, pair, play.</p>
     </div>
     <a class="btn primary" href="{{root}}docs/first-stream/">Your first stream</a>
   </div>

@@ -2,6 +2,7 @@
 
 mod app;
 mod gamepad;
+mod icon;
 mod keymap;
 mod menupad;
 mod menu;
@@ -40,12 +41,16 @@ fn main() {
     // Start the I/O runtime before the UI so network work never runs on the main thread.
     rt::init();
 
+    // The icon is needed before the window opens (X11 takes it as a window option).
+    let app_icon = moonlight_client::store::Store::default_location().load().map(|s| s.settings.app_icon).unwrap_or_default();
+
     Application::with_platform(gpui_platform::current_platform(false))
         .with_assets(gpuikit::assets())
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             gpuikit::init(cx);
             ui::style::install(cx);
             menu::install(cx);
+            icon::apply(&app_icon);
             let window = cx
                 .open_window(
                     WindowOptions {
@@ -64,6 +69,7 @@ fn main() {
                             size(px(w), px(h))
                         }, cx))),
                         app_id: Some("com.moonlight-rs.Moonlight".into()),
+                        icon: icon::window_icon(&app_icon),
                         // Screenshots / automation: float above other windows without taking focus.
                         kind: if std::env::var_os("MOONLIGHT_FLOATING").is_some() { gpui::WindowKind::PopUp } else { gpui::WindowKind::Normal },
                         // Frosted window: the desktop shows through, blurred, behind the translucent UI.
