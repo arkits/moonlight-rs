@@ -59,13 +59,13 @@ impl VideoEncryption {
     }
 }
 
-/// Loopback, RFC 1918 / CGNAT / link-local IPv4, and loopback / ULA / link-local IPv6.
+/// Loopback, RFC 1918 / link-local IPv4, and loopback / ULA / link-local IPv6.
+/// Not CGNAT (100.64.0.0/10): that space is shared across an ISP's customers.
 pub fn is_local(ip: std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
         IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_loopback() || v4.is_private() || v4.is_link_local() || (o[0] == 100 && (o[1] & 0xc0) == 64)
+            v4.is_loopback() || v4.is_private() || v4.is_link_local()
         }
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => is_local(IpAddr::V4(v4)),
@@ -249,11 +249,11 @@ mod tests {
     #[test]
     fn video_encryption_policy() {
         let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
-        for local in ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.9", "169.254.3.4", "100.100.1.1", "::1", "fd00::1", "fe80::1", "::ffff:192.168.0.2"] {
+        for local in ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.9", "169.254.3.4", "::1", "fd00::1", "fe80::1", "::ffff:192.168.0.2"] {
             assert!(is_local(ip(local)), "{local}");
             assert!(!VideoEncryption::Remote.wanted_for(ip(local)), "{local}");
         }
-        for remote in ["8.8.8.8", "100.128.0.1", "2001:db8::1", "::ffff:1.1.1.1"] {
+        for remote in ["8.8.8.8", "100.100.1.1", "100.128.0.1", "2001:db8::1", "::ffff:1.1.1.1"] {
             assert!(!is_local(ip(remote)), "{remote}");
             assert!(VideoEncryption::Remote.wanted_for(ip(remote)), "{remote}");
         }
