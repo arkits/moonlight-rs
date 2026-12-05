@@ -238,10 +238,14 @@ impl Injector for LinuxInjector {
             InputEvent::Gamepad(s) => {
                 // Controllers whose bit left the mask were unplugged.
                 self.pads.retain(|i, _| s.active_mask & (1 << i) != 0);
-                let feedback = &self.feedback;
-                let pad = self.pads.entry(s.index).or_insert_with(|| Gamepad::create(s.index, feedback.clone()).map_err(|e| tracing::warn!("virtual gamepad: {e:#}")).ok());
-                if let Some(p) = pad {
-                    p.update(&s);
+                // An unplug message carries the gone pad's index with its bit cleared:
+                // don't re-create it.
+                if s.active_mask.checked_shr(s.index as u32).is_some_and(|m| m & 1 != 0) {
+                    let feedback = &self.feedback;
+                    let pad = self.pads.entry(s.index).or_insert_with(|| Gamepad::create(s.index, feedback.clone()).map_err(|e| tracing::warn!("virtual gamepad: {e:#}")).ok());
+                    if let Some(p) = pad {
+                        p.update(&s);
+                    }
                 }
             }
         }

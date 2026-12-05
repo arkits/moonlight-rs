@@ -208,7 +208,18 @@ function streamSize() {
   return [Math.round(screen.width * dpr) & ~1, Math.round(screen.height * dpr) & ~1];
 }
 
+let starting = false;
 async function start(appId) {
+  if (starting || pc) return;
+  starting = true;
+  document.querySelectorAll(".app").forEach((b) => (b.disabled = true));
+  try { await startSession(appId); } finally {
+    starting = false;
+    document.querySelectorAll(".app").forEach((b) => (b.disabled = false));
+  }
+}
+
+async function startSession(appId) {
   store.set("ml-bitrate", $("bitrate").value);
   store.set("ml-res", $("res").value);
   store.set("ml-fps", $("fps").value);
@@ -240,8 +251,16 @@ async function start(appId) {
     stream.addTrack(e.track);
     $("video").srcObject = stream;
   };
+  const me = pc;
+  let blip = null;
   pc.onconnectionstatechange = () => {
-    if (pc && ["failed", "closed", "disconnected"].includes(pc.connectionState)) stop(pc.connectionState === "failed" ? "Couldn't reach the host's UDP port 47992." : "Disconnected.");
+    if (pc !== me) return;
+    clearTimeout(blip);
+    const st = pc.connectionState;
+    if (st === "failed") stop("Couldn't reach the host's UDP port 47992.");
+    else if (st === "closed") stop("Disconnected.");
+    // "disconnected" is often a brief blip (Wi-Fi roaming): give it a few seconds.
+    else if (st === "disconnected") blip = setTimeout(() => { if (pc === me && pc.connectionState !== "connected") stop("Disconnected."); }, 4000);
   };
 
   const offer = await pc.createOffer();
@@ -336,8 +355,8 @@ function toast(text) {
 // ---------------------------------------------------------------- input → host
 // Message layout: see crates/moonlight-host/src/web/input.rs.
 const MOTION = new Set([0x02, 0x03, 0x07]);
-function send(type, build, size) {
-  const ch = MOTION.has(type) && motion && motion.readyState === "open" ? motion : chan;
+function send(type, build, size, reliable = false) {
+  const ch = !reliable && MOTION.has(type) && motion && motion.readyState === "open" ? motion : chan;
   if (!ch || ch.readyState !== "open") return;
   const buf = new ArrayBuffer(1 + size), d = new DataView(buf);
   d.setUint8(0, type);
@@ -392,14 +411,15 @@ function contentRect() {
   const s = Math.min(r.width / vw, r.height / vh), w = vw * s, h = vh * s;
   return { x: r.left + (r.width - w) / 2, y: r.top + (r.height - h) / 2, w, h, vw, vh };
 }
-function sendPosition(e) {
+// `reliable`: the position must arrive before a button press that follows it.
+function sendPosition(e, reliable = false) {
   const c = contentRect();
   const x = (e.clientX - c.x) / c.w, y = (e.clientY - c.y) / c.h;
   if (x < 0 || y < 0 || x > 1 || y > 1) return;
   send(0x03, (d) => {
     d.setUint16(1, Math.round(x * c.vw), true); d.setUint16(3, Math.round(y * c.vh), true);
     d.setUint16(5, c.vw, true); d.setUint16(7, c.vh, true);
-  }, 8);
+  }, 8, reliable);
 }
 video.addEventListener("pointermove", (e) => {
   showBar();
@@ -424,7 +444,7 @@ function mouseButton(e, isDown) {
 video.addEventListener("pointerdown", (e) => {
   video.setPointerCapture(e.pointerId);
   // A tap has no hover before it: move there first, then press.
-  if (document.pointerLockElement !== video) sendPosition(e);
+  if (document.pointerLockElement !== video) sendPosition(e, true);
   mouseButton(e, true);
 });
 // The browser took the touch over (a system gesture): let go of whatever was held.
@@ -509,7 +529,8 @@ function pollPads() {
   for (const i of announced) {
     if (!(mask & (1 << i))) {
       announced.delete(i); lastPad[i] = null;
-      send(0x07, (d) => { d.setUint8(1, i); d.setUint16(2, mask, true); }, 17);
+      // Reliable: this message is never resent.
+      send(0x07, (d) => { d.setUint8(1, i); d.setUint16(2, mask, true); }, 17, true);
     }
   }
   requestAnimationFrame(pollPads);
@@ -527,6 +548,7 @@ function resendPads() {
 }
 
 function onFeedback(d) {
+  if (d.byteLength >= 1 && d.getUint8(0) === 0x82) return stop("The host ended the stream.");
   if (d.byteLength >= 6 && d.getUint8(0) === 0x81) {
     const pad = navigator.getGamepads ? navigator.getGamepads()[d.getUint8(1)] : null;
     const act = pad && pad.vibrationActuator;

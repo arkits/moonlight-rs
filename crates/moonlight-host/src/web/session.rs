@@ -80,30 +80,10 @@ pub fn start(host: &Arc<Host>, req: Request, local_ip: IpAddr) -> anyhow::Result
         encryption: 0,
     };
 
-    // One stream at a time: a browser session replaces whatever is streaming, and
-    // keeps the app running if it's the same one.
-    if host.current_app() == app.id {
-        host.stop_stream();
-    } else {
-        host.end_session();
-        host.start_app(app.id)?;
-    }
-    *host.launch.lock().unwrap() = Some(LaunchSession {
-        app_id: app.id,
-        rikey: [0; 16],
-        rikeyid: 0,
-        width: params.width,
-        height: params.height,
-        fps: params.fps,
-        surround_info: 0x30002,
-        encrypted_rtsp: false,
-        ping_payload: [b'0'; 16],
-        connect_data: 0,
-        client_unique_id: "web".into(),
-        video_nonce: Default::default(),
-    });
+    // Two starts at once (a double click) must not both take over the stream.
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
 
-    let sock = crate::stream::bind_udp(WEB_UDP_PORT, 4 << 20)?;
     // Browsers never use loopback for ICE: a page opened as https://localhost has to be
     // offered one of this computer's LAN addresses instead.
     let local_ip = match local_ip.to_canonical() {
@@ -130,7 +110,34 @@ pub fn start(host: &Arc<Host>, req: Request, local_ip: IpAddr) -> anyhow::Result
         .build(Instant::now());
     rtc.bwe().set_bitrate(Bitrate::ZERO, Bitrate::kbps(params.bitrate_kbps as u64 * 3));
     rtc.add_local_candidate(Candidate::host(local, "udp")?);
+    // Accept the offer before touching the current stream, so a bad request can't end it.
     let answer = rtc.sdp_api().accept_offer(req.offer)?;
+
+    // One stream at a time: a browser session replaces whatever is streaming, and
+    // keeps the app running if it's the same one.
+    if host.current_app() == app.id {
+        host.stop_stream();
+    } else {
+        host.end_session();
+        host.start_app(app.id)?;
+    }
+    *host.launch.lock().unwrap() = Some(LaunchSession {
+        app_id: app.id,
+        rikey: [0; 16],
+        rikeyid: 0,
+        width: params.width,
+        height: params.height,
+        fps: params.fps,
+        surround_info: 0x30002,
+        encrypted_rtsp: false,
+        ping_payload: [b'0'; 16],
+        connect_data: 0,
+        client_unique_id: "web".into(),
+        video_nonce: Default::default(),
+    });
+
+    // The previous stream (stopped above) has released the port.
+    let sock = crate::stream::bind_udp(WEB_UDP_PORT, 4 << 20)?;
 
     let shared = Arc::new(Shared::new(params.width, params.height));
     let (video_tx, video_rx) = crossbeam_channel::bounded::<VideoFrame>(8);
@@ -143,26 +150,45 @@ pub fn start(host: &Arc<Host>, req: Request, local_ip: IpAddr) -> anyhow::Result
     if opts.display.is_none() {
         opts.display = app.display.clone();
     }
-    let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(f);
     let mut threads = Vec::new();
+    let mut spawn = |name: &str, f: Box<dyn FnOnce() + Send>| -> anyhow::Result<()> {
+        match std::thread::Builder::new().name(name.into()).spawn(f) {
+            Ok(t) => {
+                threads.push(t);
+                Ok(())
+            }
+            Err(e) => {
+                // Don't leave the threads already started running unowned.
+                shared.stop.store(true, Ordering::Relaxed);
+                for t in threads.drain(..) {
+                    let _ = t.join();
+                }
+                Err(e.into())
+            }
+        }
+    };
     {
         let shared = shared.clone();
         let io = RtcIo { sock, local, video: video_rx, audio: audio_rx, input: input_tx, feedback: feedback_rx, target_kbps: target_kbps.clone(), max_kbps: params.bitrate_kbps };
-        threads.push(spawn("web-rtc", Box::new(move || run(rtc, io, &shared)))?);
+        spawn("web-rtc", Box::new(move || run(rtc, io, &shared)))?;
     }
     {
         let (shared, params, opts) = (shared.clone(), params.clone(), opts.clone());
-        threads.push(spawn("web-video", Box::new(move || media::video(params, opts, shared, target_kbps, video_tx)))?);
+        spawn("web-video", Box::new(move || media::video(params, opts, shared, target_kbps, video_tx)))?;
     }
     {
         let (shared, opts) = (shared.clone(), opts.clone());
-        threads.push(spawn("web-audio", Box::new(move || media::audio(opts, shared, audio_tx)))?);
+        spawn("web-audio", Box::new(move || media::audio(opts, shared, audio_tx)))?;
     }
     {
         let shared = shared.clone();
-        threads.push(spawn("host-input", Box::new(move || crate::input::run(input_rx, shared, feedback_tx)))?);
+        spawn("host-input", Box::new(move || crate::input::run(input_rx, shared, feedback_tx)))?;
     }
-    *host.stream.lock().unwrap() = Some(StreamHandle::new(shared, threads));
+    // A GameStream client may have started meanwhile: replace (and stop) its stream.
+    let previous = host.stream.lock().unwrap().replace(StreamHandle::new(shared, threads));
+    if let Some(previous) = previous {
+        previous.stop();
+    }
     tracing::info!(app = %app.title, ?codec, width = params.width, height = params.height, fps = params.fps, kbps = params.bitrate_kbps, %local, "browser session starting");
     Ok(answer)
 }
@@ -262,6 +288,26 @@ fn run(mut rtc: Rtc, io: RtcIo, shared: &Shared) {
                 }
             };
             if shared.stopping() {
+                // Ended on this side (another stream took over, or /api/end): tell the
+                // page, which would otherwise sit on a frozen frame until ICE gives up.
+                if let Some(id) = t.input
+                    && let Some(mut ch) = rtc.channel(id)
+                {
+                    let _ = ch.write(true, &[0x82]);
+                }
+                for _ in 0..64 {
+                    match rtc.poll_output() {
+                        Ok(Output::Transmit(tx)) => {
+                            let to = if v6 { mapped(tx.destination) } else { tx.destination };
+                            let _ = io.sock.send_to(&tx.contents, to);
+                        }
+                        Ok(Output::Event(_)) => {}
+                        _ => break,
+                    }
+                }
+                return Ok(());
+            }
+            if !rtc.is_alive() {
                 return Ok(());
             }
             if !t.connected && started.elapsed() > CONNECT_TIMEOUT {
@@ -281,9 +327,17 @@ fn run(mut rtc: Rtc, io: RtcIo, shared: &Shared) {
             select! {
                 recv(net_rx) -> m => {
                     let (data, source, at) = m?;
-                    last_rx = at;
                     let Ok(contents) = data.as_slice().try_into() else { continue };
-                    rtc.handle_input(Input::Receive(at, Receive { proto: Protocol::Udp, source, destination: io.local, contents }))?;
+                    let input = Input::Receive(at, Receive { proto: Protocol::Udp, source, destination: io.local, contents });
+                    // Anyone on the network can send to this port: drop what isn't from
+                    // our peer, and don't let one bad packet end the session.
+                    if !rtc.accepts(&input) {
+                        continue;
+                    }
+                    last_rx = at;
+                    if let Err(e) = rtc.handle_input(input) {
+                        tracing::debug!("web packet from {source}: {e}");
+                    }
                 }
                 recv(io.video) -> m => {
                     let frame = m?;

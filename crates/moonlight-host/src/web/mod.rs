@@ -22,6 +22,8 @@ pub use session::WEB_UDP_PORT;
 pub const WEB_PORT: u16 = 47990;
 const PAGE: &str = include_str!("index.html");
 const MAX_BODY: usize = 256 * 1024;
+const MAX_CONNECTIONS: usize = 64;
+const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 
 struct Request {
     method: String,
@@ -46,17 +48,34 @@ impl Response {
 }
 
 pub async fn serve(host: Arc<Host>) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(("::", WEB_PORT)).await.or(TcpListener::bind(("0.0.0.0", WEB_PORT)).await)?;
+    let listener = match TcpListener::bind(("::", WEB_PORT)).await {
+        Ok(l) => l,
+        Err(_) => TcpListener::bind(("0.0.0.0", WEB_PORT)).await?,
+    };
     let acceptor = tls_acceptor(&host)?;
+    // The code is logged because the CLI has no other way to show it.
     tracing::info!(code = %host.web_code(), "browser client on https://<this computer>:{WEB_PORT}");
+    // A page needs a handful of connections; this bounds what idle or slow clients can hold.
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     loop {
-        let Ok((stream, peer)) = listener.accept().await else { continue };
+        let (stream, peer) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                // Usually out of file descriptors: back off instead of spinning.
+                tracing::debug!("web accept: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
         let (host, acceptor) = (host.clone(), acceptor.clone());
         tokio::spawn(async move {
+            let _slot = slot;
             let Ok(local) = stream.local_addr() else { return };
             let Ok(Ok(mut tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await else { return };
-            // Keep-alive: browsers reuse the connection for the page and API calls.
-            while let Some(req) = read_request(&mut tls).await {
+            // Keep-alive: browsers reuse the connection for the page and API calls. Each
+            // request, idle wait included, must arrive in full within the deadline.
+            while let Ok(Some(req)) = tokio::time::timeout(REQUEST_DEADLINE, read_request(&mut tls)).await {
                 let resp = handle(&host, req, peer, local).await;
                 if write_response(&mut tls, resp).await.is_err() {
                     break;
@@ -147,8 +166,8 @@ async fn read_request<S: AsyncRead + Unpin>(s: &mut S) -> Option<Request> {
         if buf.len() > 64 * 1024 {
             return None;
         }
-        // Idle keep-alive connections are closed after a while.
-        let n = tokio::time::timeout(Duration::from_secs(60), s.read(&mut chunk)).await.ok()?.ok()?;
+        // The caller's deadline bounds the whole request, idle wait included.
+        let n = s.read(&mut chunk).await.ok()?;
         if n == 0 {
             return None;
         }
@@ -173,7 +192,7 @@ async fn read_request<S: AsyncRead + Unpin>(s: &mut S) -> Option<Request> {
     }
     let mut body = buf[head_end..].to_vec();
     while body.len() < len {
-        let n = tokio::time::timeout(Duration::from_secs(10), s.read(&mut chunk)).await.ok()?.ok()?;
+        let n = s.read(&mut chunk).await.ok()?;
         if n == 0 {
             return None;
         }

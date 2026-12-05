@@ -14,7 +14,7 @@
 //! | 0x08 | text               | UTF-8                                                         |
 //! | 0x09 | gamepad connected  | index u8                                                      |
 //!
-//! Host → browser: `0x81` rumble, index u8, low u16, high u16.
+//! Host → browser: `0x81` rumble, index u8, low u16, high u16; `0x82` the host ended the stream.
 
 use crate::input::{Feedback, GamepadState, InputEvent};
 

@@ -31,7 +31,9 @@ pub struct AudioPacket {
     pub samples: u64,
 }
 
-/// Minimum time between bitrate raises for encoders that must be reopened to change it.
+/// Minimum time after reopening an encoder (to change its bitrate) before cutting
+/// again, or raising.
+const REOPEN_CUT_INTERVAL: Duration = Duration::from_secs(2);
 const REOPEN_RAISE_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Audio packet duration. Browsers decode any Opus frame size; 10 ms keeps latency low.
@@ -110,9 +112,10 @@ fn encode(params: &StreamParams, shared: &Shared, target_kbps: &AtomicU32, frame
                 tracing::debug!(kbps = target, "web video bitrate");
             } else {
                 // This backend is reopened instead, which costs a keyframe whose burst can
-                // itself dent the estimate: cut at once, but raise only now and then.
+                // itself dent the estimate: cut soon, but raise only now and then.
                 live_bitrate = false;
-                if target < config.bitrate_kbps || reopened.elapsed() >= REOPEN_RAISE_INTERVAL {
+                let wait = if target < config.bitrate_kbps { REOPEN_CUT_INTERVAL } else { REOPEN_RAISE_INTERVAL };
+                if reopened.elapsed() >= wait {
                     let previous = config.bitrate_kbps;
                     config.bitrate_kbps = target;
                     reopened = Instant::now();
