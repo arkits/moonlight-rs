@@ -1,5 +1,5 @@
 use gpui::prelude::FluentBuilder;
-use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px};
+use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, px};
 use moonlight_client::common::stream_config::{AudioConfig, StreamConfig, VideoFormats};
 use moonlight_client::store::Settings;
 
@@ -238,8 +238,60 @@ impl MoonlightApp {
             .collect(),
         );
 
+        // App icon picker. Windows has no API for it here, so it's hidden there.
+        let icons = crate::icon::ICONS.iter().zip(crate::icon::THUMBNAILS.iter()).enumerate().map(|(ix, (&(id, name, _), thumb))| {
+            let selected = s.app_icon == id;
+            div()
+                .id(("app-icon", ix))
+                .w(px(crate::icon::THUMB + 16.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.))
+                .p(px(6.))
+                .rounded(px(R_LG))
+                .cursor_pointer()
+                .border_1()
+                .border_color(if selected { c(ACCENT) } else { gpui::transparent_black() })
+                .when(selected, |el| el.bg(ca(ACCENT, 0.08)))
+                .hover(|el| el.bg(ca(0xffffff, 0.04)))
+                .child(img(thumb.clone()).size(px(crate::icon::THUMB)).object_fit(ObjectFit::Contain))
+                .child(div().text_size(px(T_XS)).text_color(c(if selected { TEXT } else { MUTED })).text_center().child(name))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_settings(|s| s.app_icon = id.into(), cx);
+                    crate::icon::apply(id);
+                }))
+                .into_any_element()
+        });
+        let appearance = group(
+            "Appearance",
+            vec![
+                div()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(div().font_weight(FontWeight::MEDIUM).child("App icon"))
+                            .child(div().text_size(px(T_SM)).text_color(c(MUTED)).child(if cfg!(target_os = "macos") {
+                                "Shown in the Dock and the app switcher."
+                            } else {
+                                "Shown on the window. Takes effect the next time Moonlight starts."
+                            })),
+                    )
+                    .child(div().flex().flex_wrap().gap(px(4.)).children(icons))
+                    .into_any_element(),
+            ],
+        );
+
         let column_div = || div().flex_1().min_w_0().flex().flex_col().gap(px(22.));
-        let left = column_div().child(enter(video, "settings-video", 0)).child(enter(io, "settings-io", 30));
+        let left = column_div().child(enter(video, "settings-video", 0)).child(enter(io, "settings-io", 30))
+            .when(!cfg!(target_os = "windows"), |el| el.child(enter(appearance, "settings-appearance", 45)));
         let right = column_div()
             .children(toggles.into_iter().enumerate().map(|(i, p)| enter(p, ("settings-panel", i), 60 + i as u64 * 30)))
             .when(cfg!(target_os = "macos"), |el| el.child(enter(network, "settings-network", 150)));
