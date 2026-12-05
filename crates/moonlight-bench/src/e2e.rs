@@ -34,6 +34,8 @@ pub struct Config {
     /// `null` measures the transport alone; `hw` adds the platform decoder.
     decoder: String,
     capture: String,
+    /// Encrypt the video stream (`SS_ENC_VIDEO`).
+    encrypt: bool,
 }
 
 impl Config {
@@ -48,6 +50,7 @@ impl Config {
             loss: a.parsed("--loss", 0)?,
             decoder: a.value("--decoder").unwrap_or_else(|| "null".into()),
             capture: a.value("--capture").unwrap_or_else(|| "noise".into()),
+            encrypt: a.flag("--encrypt"),
         };
         anyhow::ensure!(matches!(c.codec.as_str(), "h264" | "hevc" | "av1"), "--codec must be h264, hevc or av1");
         anyhow::ensure!(matches!(c.decoder.as_str(), "null" | "hw"), "--decoder must be null or hw");
@@ -136,7 +139,7 @@ pub fn run(cfg: &Config) -> anyhow::Result<Report> {
     let identity = Arc::new(Identity::generate("NVIDIA GameStream Client")?);
     state.clients.push(PairedClient { name: "bench".into(), unique_id: identity.unique_id.clone(), cert_pem: identity.cert_pem().to_string() });
     let host_cert = PeerCert::from_pem(&state.identity.cert_pem)?;
-    let options = Options { name: "moonlight-bench".into(), capture: cfg.capture.clone(), display: None, audio: "silence".into(), pin: None };
+    let options = Options { name: "moonlight-bench".into(), capture: cfg.capture.clone(), display: None, audio: "silence".into(), pin: None, encrypt_video: if cfg.encrypt { moonlight_host::VideoEncryption::Always } else { moonlight_host::VideoEncryption::Never } };
     let host = Host::new(state, state_path, options, caps.codec_support, caps.rfi)?;
 
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;

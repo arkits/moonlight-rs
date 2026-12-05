@@ -384,6 +384,7 @@ fn launch(host: &Arc<Host>, q: &HashMap<String, String>, local: Option<SocketAdd
         ping_payload,
         connect_data: rand::random(),
         client_unique_id: unique_id.to_string(),
+        video_nonce: Default::default(),
     };
     tracing::info!(app_id, width, height, fps, encrypted_rtsp, resume, "launch");
     *host.launch.lock().unwrap() = Some(session);

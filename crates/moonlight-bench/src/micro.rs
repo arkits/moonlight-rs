@@ -1,6 +1,7 @@
 //! Transport stages on synthetic frames, with no sockets, encoder or decoder:
 //! the host's packetizer (+ FEC parity) and the client's queue → FEC recovery →
-//! depacketizer. Deterministic, so small changes show up.
+//! depacketizer. Deterministic, so small changes show up. The `udp/` metrics are
+//! the exception: loopback syscall cost, one per packet vs. batched.
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -93,7 +94,7 @@ fn transport(s: &Scenario, budget: Duration, report: &mut Report) {
         let au = &frames[n % frames.len()];
         packets.clear();
         let t = Instant::now();
-        packetizer.packetize(au, if n == 0 { FRAME_IDR } else { FRAME_P }, 10, n as u32 * 1500, &mut packets);
+        assert!(packetizer.packetize(au, if n == 0 { FRAME_IDR } else { FRAME_P }, 10, n as u32 * 1500, &mut packets));
         t_pack.push(t.elapsed());
 
         let t = Instant::now();
@@ -171,6 +172,70 @@ fn nal_scan(budget: Duration, report: &mut Report) {
     report.insert("nal/scan_gbps".into(), au.len() as f64 * 8.0 / 1e3 / median(&mut times));
 }
 
+/// Loopback UDP cost per packet: one syscall each vs. [`BatchSender`] /
+/// [`BatchReceiver`] (UDP GSO + recvmmsg on Linux; the same per-packet calls elsewhere).
+fn udp(budget: Duration, report: &mut Report) {
+    use moonlight_stream::udp::{BatchReceiver, BatchSender};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+
+    // One burst fits a default receive buffer, so nothing is dropped.
+    const N: usize = 64;
+    let seg = PACKET_SIZE + 16;
+    let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let rx = moonlight_stream::udp::bind(lo, 4 << 20).unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let to = SocketAddr::new(lo, rx.local_addr().unwrap().port());
+    let tx = UdpSocket::bind((lo, 0)).unwrap();
+    let burst = frame(N * seg, 9);
+    let mut buf = vec![0u8; seg + 64];
+    let drain = |rx: &UdpSocket, buf: &mut Vec<u8>| {
+        for _ in 0..N {
+            rx.recv(buf).unwrap();
+        }
+    };
+    let per_packet_us = |times: &mut Vec<Duration>| median(times) / N as f64;
+    let mut sender = BatchSender::new();
+    let mut receiver = BatchReceiver::new();
+
+    for batched in [false, true] {
+        let name = if batched { "batched" } else { "per_packet" };
+        let mut times = Vec::new();
+        let started = Instant::now();
+        while started.elapsed() < budget || times.len() < 10 {
+            let t = Instant::now();
+            if batched {
+                sender.send(&tx, to, &burst, seg).unwrap();
+            } else {
+                for p in burst.chunks_exact(seg) {
+                    tx.send_to(p, to).unwrap();
+                }
+            }
+            times.push(t.elapsed());
+            drain(&rx, &mut buf);
+        }
+        report.insert(format!("udp/send_{name}_us"), per_packet_us(&mut times));
+
+        let mut times = Vec::new();
+        let started = Instant::now();
+        while started.elapsed() < budget || times.len() < 10 {
+            for p in burst.chunks_exact(seg) {
+                tx.send_to(p, to).unwrap();
+            }
+            let t = Instant::now();
+            if batched {
+                for _ in 0..N {
+                    receiver.recv(&rx, &mut buf).unwrap();
+                }
+            } else {
+                drain(&rx, &mut buf);
+            }
+            times.push(t.elapsed());
+        }
+        report.insert(format!("udp/recv_{name}_us"), per_packet_us(&mut times));
+    }
+    report.insert("udp/gso".into(), if sender.uses_gso() { 1.0 } else { 0.0 });
+}
+
 pub fn run(quick: bool) -> Report {
     let budget = Duration::from_millis(if quick { 150 } else { 1000 });
     let mut report = Report::new();
@@ -181,5 +246,7 @@ pub fn run(quick: bool) -> Report {
     eprintln!("micro: fec, nal scan");
     reed_solomon(budget, &mut report);
     nal_scan(budget, &mut report);
+    eprintln!("micro: udp");
+    udp(budget, &mut report);
     report
 }

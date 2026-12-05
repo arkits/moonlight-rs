@@ -40,6 +40,10 @@ jobs:
         run: scripts/linux-check.sh check
       - name: Test
         run: scripts/linux-check.sh test
+      - name: Gamepad rumble through a real uinput
+        run: |
+          sudo modprobe uinput
+          scripts/linux-uinput-test.sh
 
   linux-host-e2e:
     name: Linux host end-to-end (Xvfb)
