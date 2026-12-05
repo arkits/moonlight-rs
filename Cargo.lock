@@ -3846,6 +3846,7 @@ dependencies = [
  "cpal",
  "crossbeam-channel",
  "ffmpeg-sys-next",
+ "libc",
  "memchr",
  "moonlight-client",
  "moonlight-common",

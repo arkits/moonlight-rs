@@ -107,7 +107,10 @@ What is left is almost all hardware: the encoder takes 9 ms (1080p), 14 ms (1440
 (4K, standard mode) per frame, however it is configured, and the paced send spreads a large
 frame over about 2 ms (80 % of 1 Gbps, as Sunshine does). Packetizing and reassembly now cost
 about 1 % of a core on the host and 0.1 % on the client at 4K120 / 150 Mbps; the UDP syscalls
-cost more than that.
+cost more than that. On Linux the host sends each run of 32 packets with one UDP GSO
+`sendmsg` (falling back to `sendmmsg`) and the client reads with `recvmmsg`; on loopback that
+takes sends from 0.48 to 0.11 µs a packet and receives from 0.17 to 0.11 µs
+(`moonlight-bench micro`, `udp/`). macOS and Windows still make one syscall per packet.
 
 Input takes a median 0.3 ms from the client's send call to the host's input thread (it was
 1.2 ms while the host's control thread polled on a 1 ms sleep; it now blocks on the socket).
@@ -118,9 +121,6 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
   only, so video is sent in the clear even to clients that ask for it.
 - Input the protocol has but neither side implements: touch and pen events, controller motion
   sensors, touchpad, battery state, DualSense LEDs and adaptive triggers.
-- Batched UDP I/O: `sendmmsg` / UDP GSO on the Linux host and `recvmmsg` on Linux clients
-  (macOS has no public equivalent). One syscall per packet is now the largest CPU cost in the
-  transport.
 - Frames beyond four FEC blocks (about 1.2 MB at 20 % parity) are sent without parity, and a
   block over 1023 packets overflows the header field; both only happen on extreme keyframes.
 - VideoToolbox: the low-latency → standard fallback is one-way and gives up LTR recovery.

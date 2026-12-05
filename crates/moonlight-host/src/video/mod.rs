@@ -170,17 +170,25 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
 
 /// Send each frame's packets, at most `PACING_BYTES_PER_MS` per millisecond.
 fn send_loop(sock: &UdpSocket, peer: &Mutex<SocketAddr>, blocksize: usize, frames: Receiver<Vec<u8>>, spare: Sender<Vec<u8>>, nanos: &AtomicU64) {
+    use moonlight_stream::udp::{BATCH, BatchSender};
     let packets_per_ms = (PACING_BYTES_PER_MS / blocksize).max(1);
+    // Packets leave in runs of `BATCH`, one syscall each where the OS can batch
+    // (UDP GSO / sendmmsg on Linux), with the pacing sleep between runs.
+    let mut sender = BatchSender::new();
+    let mut logged = false;
     for packets in frames {
         let started = Instant::now();
         let to = *peer.lock().unwrap();
-        for (i, p) in packets.chunks_exact(blocksize).enumerate() {
-            if i > 0 && i % 32 == 0 {
-                crate::rt::sleep_until(started + Duration::from_micros((i * 1000 / packets_per_ms) as u64));
+        for (r, run) in packets.chunks(BATCH * blocksize).enumerate() {
+            if r > 0 {
+                crate::rt::sleep_until(started + Duration::from_micros((r * BATCH * 1000 / packets_per_ms) as u64));
             }
-            if let Err(e) = sock.send_to(p, to) {
+            if let Err(e) = sender.send(sock, to, run, blocksize) {
                 tracing::debug!("video send: {e}");
             }
+        }
+        if !std::mem::replace(&mut logged, true) {
+            tracing::info!(gso = sender.uses_gso(), "video send path");
         }
         nanos.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         // Hand the buffer back for the next frame.
