@@ -93,7 +93,7 @@ fn transport(s: &Scenario, budget: Duration, report: &mut Report) {
         let au = &frames[n % frames.len()];
         packets.clear();
         let t = Instant::now();
-        packetizer.packetize(au, if n == 0 { FRAME_IDR } else { FRAME_P }, 10, n as u32 * 1500, &mut packets);
+        assert!(packetizer.packetize(au, if n == 0 { FRAME_IDR } else { FRAME_P }, 10, n as u32 * 1500, &mut packets));
         t_pack.push(t.elapsed());
 
         let t = Instant::now();

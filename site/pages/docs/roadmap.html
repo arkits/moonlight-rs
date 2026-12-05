@@ -18,6 +18,8 @@
     direct NVENC with RFI; HDR10 end to end; CI</li>
   <li>Benchmarks and the transport work they drove: vectorised Reed-Solomon (NEON, AVX2, SSSE3), a single-buffer
     packetizer, a vectorised start-code scan, video sends on their own thread, and the VideoToolbox low-latency fallback</li>
+  <li>Frames beyond four FEC blocks keep as much parity as Reed-Solomon can still cover, and frames too large
+    for the header are dropped instead of sent corrupt</li>
 </ol>
 
 <h2>Next</h2>
@@ -28,7 +30,6 @@
   <li>Reference frame invalidation for AMF, QSV and x264</li>
   <li>Linux zero-copy capture (KMS or PipeWire DMA-BUF) and VAAPI encoding</li>
   <li>Rumble from uinput pads on Linux and from the macOS HID pad</li>
-  <li>Parity for frames beyond four FEC blocks</li>
 </ul>
 
 <h2>Needs verification on real hardware</h2>

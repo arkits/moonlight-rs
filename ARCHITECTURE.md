@@ -121,8 +121,9 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
 - Batched UDP I/O: `sendmmsg` / UDP GSO on the Linux host and `recvmmsg` on Linux clients
   (macOS has no public equivalent). One syscall per packet is now the largest CPU cost in the
   transport.
-- Frames beyond four FEC blocks (about 1.2 MB at 20 % parity) are sent without parity, and a
-  block over 1023 packets overflows the header field; both only happen on extreme keyframes.
+- Reed-Solomon allows 255 packets per FEC block and the protocol four blocks per frame, so
+  parity thins out above ~1.2 MB and stops above ~1.4 MB (1392-byte packets); frames over
+  ~5.6 MB don't fit the header and are dropped. Only extreme keyframes get that large.
 - VideoToolbox: the low-latency → standard fallback is one-way and gives up LTR recovery.
   Submitting frames without waiting for each one does not help; the encoder does not
   overlap them (`pipelined_throughput` in `vt.rs` measures this).
