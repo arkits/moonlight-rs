@@ -133,16 +133,22 @@ pub fn open_for(cfg: EncoderConfig, first: &Frame) -> anyhow::Result<Box<dyn Vid
         #[cfg(target_os = "macos")]
         Frame::PixelBuffer(_) => None,
     };
-    let enc = Encoder::open_input(cfg, hw)?;
     // Software H.264: drive libx264 directly, which adds reference frame invalidation.
+    // FFmpeg only gets to libx264 once its hardware encoders fail, so try those first
+    // and open libx264 once, not through FFmpeg and then again directly.
     #[cfg(has_x264)]
-    if enc.name == "libx264" {
+    if cfg.codec == Codec::H264 {
+        let names = cfg.codec.candidates();
+        let hardware = &names[..names.iter().position(|n| *n == "libx264").unwrap_or(names.len())];
+        if let Ok(enc) = Encoder::open_from(cfg, hw, hardware) {
+            return Ok(Box::new(enc));
+        }
         match super::x264::X264Encoder::open(cfg) {
             Ok(x) => return Ok(Box::new(x)),
             Err(e) => tracing::warn!("direct x264: {e:#}; using FFmpeg's libx264"),
         }
     }
-    Ok(Box::new(enc))
+    Ok(Box::new(Encoder::open_input(cfg, hw)?))
 }
 
 /// A GPU surface format the capture produces, which some encoders take directly.
@@ -279,16 +285,21 @@ impl Encoder {
 
     /// Like [`Encoder::open`], preferring encoders that take `hw` surfaces directly.
     pub fn open_input(cfg: EncoderConfig, hw: Option<HwInput>) -> anyhow::Result<Self> {
+        Self::open_from(cfg, hw, cfg.codec.candidates())
+    }
+
+    /// The first of `names` that opens, GPU input first.
+    fn open_from(cfg: EncoderConfig, hw: Option<HwInput>, names: &[&str]) -> anyhow::Result<Self> {
         let mut errors = Vec::new();
         if let Some(hw) = hw {
-            for name in cfg.codec.candidates().iter().filter(|n| hw.accepted_by(n)) {
+            for name in names.iter().filter(|n| hw.accepted_by(n)) {
                 match Self::try_open(cfg, name, Some(hw)) {
                     Ok(e) => return Ok(e),
                     Err(e) => errors.push(format!("{name} (GPU input): {e}")),
                 }
             }
         }
-        for name in cfg.codec.candidates() {
+        for name in names {
             match Self::try_open(cfg, name, None) {
                 Ok(e) => return Ok(e),
                 Err(e) => errors.push(format!("{name}: {e}")),

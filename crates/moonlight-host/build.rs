@@ -37,6 +37,13 @@ fn x264() {
     if std::env::var_os("MOONLIGHT_NO_X264").is_some() || std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
         return;
     }
+    // Look again when a package appears in (or leaves) pkg-config's search path, so
+    // installing libx264 after a first build turns the direct encoder on.
+    let default_path = std::process::Command::new("pkg-config").args(["--variable", "pc_path", "pkg-config"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let extra_path = std::env::var("PKG_CONFIG_PATH").unwrap_or_default();
+    for dir in default_path.split(':').chain(extra_path.split(':')).filter(|d| !d.is_empty() && std::path::Path::new(d).is_dir()) {
+        println!("cargo:rerun-if-changed={dir}");
+    }
     let pkg = |arg: &str| {
         std::process::Command::new("pkg-config")
             .args([arg, "x264"])
