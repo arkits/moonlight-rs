@@ -119,8 +119,12 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
 
 ## TODO
 
-- Input the protocol has but neither side implements: touch and pen events, controller motion
-  sensors, touchpad, battery state, DualSense LEDs and adaptive triggers.
+- Extended controller input on the host: the client sends touchpad, motion and battery events
+  and applies LED colours and DualSense adaptive triggers (all working with Sunshine), but
+  `moonlight-host`'s virtual pads are Xbox 360 pads, so it advertises none of it. It needs a
+  virtual DualShock 4 / DualSense (ViGEm DS4, uhid on Linux).
+- Touchscreen and pen input: the protocol encoders are in `moonlight-stream`, but the client
+  app doesn't capture touch or pen events yet.
 - Reed-Solomon allows 255 packets per FEC block and the protocol four blocks per frame, so
   parity thins out above ~1.2 MB and stops above ~1.4 MB (1392-byte packets); frames over
   ~5.6 MB don't fit the header and are dropped. Only extreme keyframes get that large.

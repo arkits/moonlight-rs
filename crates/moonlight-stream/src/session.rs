@@ -71,6 +71,49 @@ pub enum SessionEvent {
         right: u16,
     },
     HdrMode(bool),
+    /// Start (`report_rate_hz` > 0) or stop sending a controller's motion sensor
+    /// (`input::MOTION_ACCEL` / `MOTION_GYRO`).
+    SetMotionEvent {
+        controller: u16,
+        motion_type: u8,
+        report_rate_hz: u16,
+    },
+    SetLed {
+        controller: u16,
+        rgb: [u8; 3],
+    },
+    /// DualSense adaptive trigger effects.
+    AdaptiveTriggers(AdaptiveTriggers),
+}
+
+/// A DualSense trigger effect request (`0x5503`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdaptiveTriggers {
+    pub controller: u16,
+    /// Which triggers it sets: [`AdaptiveTriggers::RIGHT`] | [`AdaptiveTriggers::LEFT`].
+    pub flags: u8,
+    pub left_type: u8,
+    pub right_type: u8,
+    pub left: [u8; 10],
+    pub right: [u8; 10],
+}
+
+impl AdaptiveTriggers {
+    pub const RIGHT: u8 = 0x04;
+    pub const LEFT: u8 = 0x08;
+
+    /// The DualSense output report SDL's `SDL_SendGamepadEffect` takes
+    /// (`DS5EffectsState_t`, 47 bytes), with only the trigger effects set.
+    pub fn ds5_effect(&self) -> [u8; 47] {
+        let mut r = [0u8; 47];
+        // Enable bits: 0x04 right trigger, 0x08 left trigger (same values as the flags).
+        r[0] = self.flags & (Self::RIGHT | Self::LEFT);
+        r[10] = self.right_type;
+        r[11..21].copy_from_slice(&self.right);
+        r[21] = self.left_type;
+        r[22..32].copy_from_slice(&self.left);
+        r
+    }
 }
 
 pub struct SessionParams {
@@ -194,7 +237,7 @@ impl Session {
         })();
         match result {
             Ok((control, stats)) => Ok(Self {
-                input: InputSender::new(control.clone()),
+                input: InputSender::new(control.clone(), neg.feature_flags, neg.app_version.is_sunshine()),
                 events,
                 stats,
                 negotiated: neg,

@@ -100,7 +100,9 @@ dependencies, but a release build has more headroom at high frame rates.
 - HDR10 (HEVC/AV1 Main10) on macOS, rendered with extended dynamic range and tone-mapped to
   the display's headroom
 - Opus stereo and surround with audio FEC
-- Keyboard; absolute and captured (relative) mouse; SDL3 gamepads with rumble and trigger rumble
+- Keyboard; absolute and captured (relative) mouse; SDL3 gamepads with rumble and trigger rumble,
+  touchpads, motion sensors, battery state, LED colour and DualSense adaptive triggers (with hosts
+  that support them, such as Sunshine)
 - Auto-reconnect, and an auto bitrate that learns from previous sessions
 - Frame pacing, V-Sync, a stats overlay with graphs, and per-second CSV stats logs
 - Couch mode: arrow keys, D-pad or left stick move focus; A/Enter opens, B/Esc goes back,

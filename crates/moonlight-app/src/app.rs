@@ -918,6 +918,31 @@ impl MoonlightApp {
                                 pads.rumble_triggers(controller, left, right);
                             }
                         }
+                        SessionEvent::SetMotionEvent {
+                            controller,
+                            motion_type,
+                            report_rate_hz,
+                        } => {
+                            if let Some(pads) =
+                                this.stream.as_ref().and_then(|s| s.gamepads.as_ref())
+                            {
+                                pads.set_motion(controller, motion_type, report_rate_hz);
+                            }
+                        }
+                        SessionEvent::SetLed { controller, rgb } => {
+                            if let Some(pads) =
+                                this.stream.as_ref().and_then(|s| s.gamepads.as_ref())
+                            {
+                                pads.set_led(controller, rgb);
+                            }
+                        }
+                        SessionEvent::AdaptiveTriggers(t) => {
+                            if let Some(pads) =
+                                this.stream.as_ref().and_then(|s| s.gamepads.as_ref())
+                            {
+                                pads.adaptive_triggers(t);
+                            }
+                        }
                         other => tracing::debug!(?other, "session event"),
                     })
                     .is_ok();

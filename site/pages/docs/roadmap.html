@@ -24,11 +24,15 @@
     for the header are dropped instead of sent corrupt</li>
   <li>Batched UDP I/O on Linux: UDP GSO (or <code>sendmmsg</code>) for host video and <code>recvmmsg</code> on clients</li>
   <li>Rumble from the virtual uinput pads on Linux: games' force-feedback effects are sent back to the client</li>
+  <li>Client: controller touchpads, motion sensors (at the rate the host asks for) and battery state, plus host LED
+    colours and DualSense adaptive triggers, working with Sunshine</li>
 </ol>
 
 <h2>Next</h2>
 <ul>
-  <li>Touch and pen, controller motion sensors, touchpad, battery state, DualSense LEDs and adaptive triggers</li>
+  <li>Host side of the extended controller input: a virtual DualShock 4 / DualSense that takes touchpad, motion and
+    battery events, LED colours and adaptive triggers</li>
+  <li>Touchscreen and pen capture in the client app (the protocol encoders exist)</li>
   <li>Reference frame invalidation for AMF, QSV and x264</li>
   <li>Linux zero-copy capture (KMS or PipeWire DMA-BUF) and VAAPI encoding</li>
   <li>Rumble from the macOS virtual pad (it would have to present as a controller games recognise)</li>
