@@ -8,8 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
@@ -386,7 +385,8 @@ unsafe extern "C" {
 struct Gamepad {
     file: File,
     last: GamepadState,
-    stop: Arc<AtomicBool>,
+    /// Dropping this end wakes the rumble thread and ends it.
+    wake: Option<UnixStream>,
     rumble: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -425,12 +425,12 @@ impl Gamepad {
             anyhow::bail!("UI_DEV_CREATE failed: {}", std::io::Error::last_os_error());
         }
         tracing::info!(index, "virtual gamepad created");
-        let stop = Arc::new(AtomicBool::new(false));
+        let (wake, woken) = UnixStream::pair()?;
         let rumble = {
-            let (file, stop) = (file.try_clone()?, stop.clone());
-            std::thread::Builder::new().name("host-uinput-rumble".into()).spawn(move || Rumble::new(index, feedback).run(&file, &stop))?
+            let file = file.try_clone()?;
+            std::thread::Builder::new().name("host-uinput-rumble".into()).spawn(move || Rumble::new(index, feedback).run(&file, &woken))?
         };
-        Ok(Self { file, last: GamepadState::default(), stop, rumble: Some(rumble) })
+        Ok(Self { file, last: GamepadState::default(), wake: Some(wake), rumble: Some(rumble) })
     }
 
     fn emit(&self, buf: &mut Vec<u8>, kind: u16, code: u16, value: i32) {
@@ -472,7 +472,8 @@ impl Gamepad {
 
 impl Drop for Gamepad {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        // Closing our end hangs up the thread's poll at once, so the join doesn't wait.
+        drop(self.wake.take());
         if let Some(t) = self.rumble.take() {
             let _ = t.join();
         }
@@ -497,8 +498,8 @@ struct Rumble {
     index: u8,
     feedback: Sender<Feedback>,
     effects: HashMap<i16, Effect>,
-    /// Effects playing, and when each stops (`None`: until stopped).
-    playing: HashMap<i16, Option<Instant>>,
+    /// Effects playing: when each starts (after its delay) and stops (`None`: until stopped).
+    playing: HashMap<i16, (Instant, Option<Instant>)>,
     gain: u32,
     sent: (u16, u16),
 }
@@ -508,16 +509,22 @@ impl Rumble {
         Self { index, feedback, effects: HashMap::new(), playing: HashMap::new(), gain: 0xFFFF, sent: (0, 0) }
     }
 
-    fn run(mut self, file: &File, stop: &AtomicBool) {
+    fn run(mut self, file: &File, wake: &UnixStream) {
         let fd = file.as_raw_fd();
         let mut ev: libc::input_event = unsafe { std::mem::zeroed() };
-        while !stop.load(Ordering::Relaxed) {
-            // Wake for the next effect to run out, or at least every 100 ms to check `stop`.
+        loop {
+            // Wake for the next effect to start or run out (at least every 100 ms), or
+            // when the pad is dropped (its end of `wake` hangs up).
             let now = Instant::now();
-            let wait = self.playing.values().flatten().map(|&t| t.saturating_duration_since(now)).min().unwrap_or(Duration::from_millis(100)).min(Duration::from_millis(100));
-            let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-            // SAFETY: one valid pollfd.
-            if unsafe { libc::poll(&mut pfd, 1, wait.as_millis().max(1) as c_int) } > 0 {
+            let next = self.playing.values().flat_map(|&(start, until)| [Some(start).filter(|&s| s > now), until]).flatten();
+            let wait = next.map(|t| t.saturating_duration_since(now)).min().unwrap_or(Duration::from_millis(100)).min(Duration::from_millis(100));
+            let mut pfds = [libc::pollfd { fd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: wake.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+            // SAFETY: two valid pollfds.
+            let ready = unsafe { libc::poll(pfds.as_mut_ptr(), 2, wait.as_millis().max(1) as c_int) };
+            if ready > 0 && pfds[1].revents != 0 {
+                break;
+            }
+            if ready > 0 {
                 loop {
                     // SAFETY: reads at most one input_event into `ev`.
                     let n = unsafe { libc::read(fd, (&mut ev as *mut libc::input_event).cast(), size_of::<libc::input_event>()) };
@@ -574,8 +581,9 @@ impl Rumble {
     fn play(&mut self, id: i16, count: i32, now: Instant) {
         match self.effects.get(&id) {
             Some(e) if count > 0 => {
-                let until = (!e.length.is_zero()).then(|| now + e.delay + e.length * count as u32);
-                self.playing.insert(id, until);
+                let start = now + e.delay;
+                let until = (!e.length.is_zero()).then(|| start + e.length * count as u32);
+                self.playing.insert(id, (start, until));
             }
             _ => {
                 self.playing.remove(&id);
@@ -584,13 +592,16 @@ impl Rumble {
     }
 
     fn expire(&mut self, now: Instant) {
-        self.playing.retain(|_, until| until.is_none_or(|t| t > now));
+        self.playing.retain(|_, (_, until)| until.is_none_or(|t| t > now));
     }
 
-    /// Combined strengths of the effects playing now, scaled by the gain.
-    fn strengths(&self) -> (u16, u16) {
+    /// Combined strengths of the effects playing at `now` (past their delay), scaled by the gain.
+    fn strengths(&self, now: Instant) -> (u16, u16) {
         let (mut strong, mut weak) = (0u32, 0u32);
-        for id in self.playing.keys() {
+        for (id, &(start, _)) in &self.playing {
+            if start > now {
+                continue;
+            }
             if let Some(e) = self.effects.get(id) {
                 strong += e.strong as u32;
                 weak += e.weak as u32;
@@ -601,7 +612,7 @@ impl Rumble {
     }
 
     fn report(&mut self) {
-        let now = self.strengths();
+        let now = self.strengths(Instant::now());
         if now != self.sent {
             self.sent = now;
             let _ = self.feedback.send(Feedback::Rumble { index: self.index, low: now.0, high: now.1 });
@@ -677,6 +688,8 @@ mod tests {
         r.effects.insert(3, Effect { delay: Duration::from_millis(50), ..effect(1, 1, 100) });
         let t0 = Instant::now();
         r.play(3, 3, t0);
+        assert_eq!(r.strengths(t0 + Duration::from_millis(40)), (0, 0), "silent during the delay");
+        assert_eq!(r.strengths(t0 + Duration::from_millis(60)), (1, 1));
         r.expire(t0 + Duration::from_millis(340));
         assert!(r.playing.contains_key(&3));
         r.expire(t0 + Duration::from_millis(360));
