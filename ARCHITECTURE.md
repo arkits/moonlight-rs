@@ -87,6 +87,8 @@ machines are sans-IO and tested end-to-end against each other, including the wro
     vectorised Reed-Solomon (NEON / AVX2 / SSSE3), a packetizer that builds packets and parity
     in one buffer, a lazy vectorised start-code scan, video sends on their own thread, and a
     VideoToolbox fallback from low-latency to standard mode when the frame rate needs it
+12. ✅ Host video encryption (`SS_ENC_VIDEO`): every packet AES-GCM sealed behind a 32-byte
+    prefix, requested from clients outside the local network by default (`--encrypt-video`)
 
 ### Where the time goes
 
@@ -117,12 +119,11 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
 
 ## TODO
 
-- Host video encryption (`SS_ENC_VIDEO`): the host advertises control and audio encryption
-  only, so video is sent in the clear even to clients that ask for it.
 - Input the protocol has but neither side implements: touch and pen events, controller motion
   sensors, touchpad, battery state, DualSense LEDs and adaptive triggers.
-- Frames beyond four FEC blocks (about 1.2 MB at 20 % parity) are sent without parity, and a
-  block over 1023 packets overflows the header field; both only happen on extreme keyframes.
+- Reed-Solomon allows 255 packets per FEC block and the protocol four blocks per frame, so
+  parity thins out above ~1.2 MB and stops above ~1.4 MB (1392-byte packets); frames over
+  ~5.6 MB don't fit the header and are dropped. Only extreme keyframes get that large.
 - VideoToolbox: the low-latency → standard fallback is one-way and gives up LTR recovery.
   Submitting frames without waiting for each one does not help; the encoder does not
   overlap them (`pipelined_throughput` in `vt.rs` measures this).

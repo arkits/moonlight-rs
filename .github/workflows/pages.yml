@@ -3,7 +3,7 @@ name: Website
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", "scripts/install.sh", "scripts/install.ps1", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:

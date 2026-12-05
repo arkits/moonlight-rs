@@ -84,7 +84,7 @@ impl HostApp {
                 let started = (|| {
                     let caps = moonlight_host::probe()?;
                     let name = std::env::var("MOONLIGHT_HOST_NAME").unwrap_or_else(|_| moonlight_host::hostname());
-                    let host = moonlight_host::create(Options { name, capture: "screen".into(), display: None, audio: "default".into(), pin: None }, &caps)?;
+                    let host = moonlight_host::create(Options { name, capture: "screen".into(), display: None, audio: "default".into(), pin: None, encrypt_video: Default::default() }, &caps)?;
                     anyhow::Ok((host, caps))
                 })();
                 let (host, caps) = match started {

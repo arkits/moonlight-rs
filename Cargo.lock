@@ -3717,6 +3717,7 @@ dependencies = [
  "moonlight-stream",
  "objc2 0.6.5",
  "raw-window-handle",
+ "resvg",
  "sdl3-sys",
  "tokio",
  "tracing",

@@ -13,7 +13,9 @@ path = "src/main.rs"
 [dependencies]
 moonlight-client.workspace = true
 moonlight-stream.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["png"] }
+# Same version gpui uses, so it adds nothing to the build.
+resvg = { version = "0.46", default-features = false }
 sdl3-sys.workspace = true
 crossbeam-channel.workspace = true
 gpui.workspace = true
