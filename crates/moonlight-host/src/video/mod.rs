@@ -51,7 +51,7 @@ pub fn run(sock: UdpSocket, launch: LaunchSession, params: StreamParams, opts: O
         let (shared, opts, params, rx2) = (shared.clone(), opts.clone(), params.clone(), rx.clone());
         std::thread::Builder::new().name("host-capture".into()).spawn(move || capture_loop(&opts, &params, &shared, tx, rx2))
     };
-    if let Err(e) = stream(&sock, &peer, &params, launch.rikey, &shared, rx) {
+    if let Err(e) = stream(&sock, &peer, &params, &launch, &shared, rx) {
         tracing::error!("video stream failed: {e:#}");
         shared.fail(ERR_ENCODER);
     }
@@ -127,7 +127,7 @@ struct Timing {
     since: Option<Instant>,
 }
 
-fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, key: [u8; 16], shared: &Shared, frames: Receiver<Frame>) -> anyhow::Result<()> {
+fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, launch: &LaunchSession, shared: &Shared, frames: Receiver<Frame>) -> anyhow::Result<()> {
     let first = loop {
         match frames.recv_timeout(Duration::from_millis(100)) {
             Ok(f) => break f,
@@ -153,7 +153,7 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, key
     let packetizer = Packetizer::new(params.packet_size, FEC_PERCENTAGE, params.min_fec_packets);
     let blocksize = packetizer.blocksize();
     // The client shrank `packetSize` by the prefix length, so sealed packets still fit its MTU.
-    let sealer = (params.encryption & crate::rtsp::SS_ENC_VIDEO != 0).then(|| seal::VideoSealer::new(&key));
+    let sealer = (params.encryption & crate::rtsp::SS_ENC_VIDEO != 0).then(|| seal::VideoSealer::new(&launch.rikey, launch.video_nonce.clone()));
     if sealer.is_some() {
         tracing::info!("video encryption on");
     }

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use moonlight_common::Identity;
@@ -91,6 +92,9 @@ pub struct LaunchSession {
     pub ping_payload: [u8; 16],
     pub connect_data: u32,
     pub client_unique_id: String,
+    /// Video AES-GCM nonce counter for `rikey`. Every stream of this launch (a client
+    /// may PLAY more than once) draws from it, so no nonce is ever used twice.
+    pub video_nonce: Arc<AtomicU64>,
 }
 
 pub struct Host {

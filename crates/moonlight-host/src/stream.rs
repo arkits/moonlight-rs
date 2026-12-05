@@ -66,7 +66,9 @@ impl StreamParams {
             height: height & !1,
             fps,
             bitrate_kbps: bitrate,
-            packet_size: attr("x-nv-video[0].packetSize").unwrap_or(1024).clamp(256, 9000) as usize,
+            // Clients take the 32-byte encryption prefix off the packet size they announce;
+            // raising that back up would make our FEC shards bigger than theirs.
+            packet_size: attr("x-nv-video[0].packetSize").unwrap_or(1024).clamp(if encryption & crate::rtsp::SS_ENC_VIDEO != 0 { 224 } else { 256 }, 9000) as usize,
             min_fec_packets: attr("x-nv-vqos[0].fec.minRequiredFecPackets").unwrap_or(0) as usize,
             codec: Codec::from_bitstream_format(attr("x-nv-vqos[0].bitStreamFormat").unwrap_or(0)),
             color,
@@ -240,7 +242,17 @@ mod tests {
             ping_payload: *b"0123456789ABCDEF",
             connect_data: 0,
             client_unique_id: "x".into(),
+            video_nonce: Default::default(),
         }
+    }
+
+    #[test]
+    fn encrypted_packet_size_is_not_raised() {
+        // A client configured for 256-byte packets announces 224 with video encryption.
+        let sdp = "a=x-ss-general.encryptionEnabled:3\r\na=x-nv-video[0].packetSize:224\r\n";
+        assert_eq!(StreamParams::from_sdp(sdp, &launch()).packet_size, 224);
+        let sdp = "a=x-ss-general.encryptionEnabled:1\r\na=x-nv-video[0].packetSize:224\r\n";
+        assert_eq!(StreamParams::from_sdp(sdp, &launch()).packet_size, 256);
     }
 
     #[test]
