@@ -53,7 +53,7 @@ pub fn probe() -> anyhow::Result<Capabilities> {
             Codec::Av1 => Scm::AV1_MAIN8,
         };
     }
-    let rfi = rfi_supported();
+    let rfi = rfi_supported() || x264_rfi(&encoders);
     tracing::info!(rfi, "reference frame invalidation");
     if hdr_supported() {
         scm |= Scm::HEVC_MAIN10;
@@ -113,6 +113,22 @@ pub fn rfi_supported() -> bool {
             return e.supports_rfi();
         }
     }
+    false
+}
+
+/// Software H.264 goes through libx264 directly, which invalidates references.
+/// The DESCRIBE flag covers every codec, so HEVC / AV1 clients then send invalidation
+/// requests too; an encoder without RFI answers them with a keyframe.
+fn x264_rfi(encoders: &[(Codec, String)]) -> bool {
+    #[cfg(has_x264)]
+    {
+        let forced = std::env::var("MOONLIGHT_HOST_ENCODER").is_ok_and(|v| v == "x264");
+        if forced || encoders.iter().any(|(c, name)| *c == Codec::H264 && name == "libx264") {
+            tracing::info!("H.264 through libx264 directly (reference frame invalidation for H.264 only)");
+            return true;
+        }
+    }
+    let _ = encoders;
     false
 }
 

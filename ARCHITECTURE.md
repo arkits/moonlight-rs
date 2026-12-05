@@ -148,7 +148,7 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
   CPU is not comparable across the send-thread change (sends moved to `host-video-send`).
 - HDR verification on real hardware: Windows HDR desktop → NVENC Main10 (untested), and HDR on
   Windows/Linux clients (the FFmpeg decode path is 8-bit).
-- Reference frame invalidation for AMF / QSV / x264 (needs their native APIs).
+- Reference frame invalidation for AMF / QSV (needs their native APIs).
 - Linux zero-copy capture (KMS / PipeWire DMA-BUF) and VAAPI encoding.
 - Rumble from the macOS virtual pad. Games only rumble controllers they recognise by
   vendor and product ID, so the generic HID pad would have to present as a DualShock 4 or
