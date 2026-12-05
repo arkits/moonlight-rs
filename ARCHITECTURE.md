@@ -116,8 +116,12 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
 
 - Host video encryption (`SS_ENC_VIDEO`): the host advertises control and audio encryption
   only, so video is sent in the clear even to clients that ask for it.
-- Input the protocol has but neither side implements: touch and pen events, controller motion
-  sensors, touchpad, battery state, DualSense LEDs and adaptive triggers.
+- Extended controller input on the host: the client sends touchpad, motion and battery events
+  and applies LED colours and DualSense adaptive triggers (all working with Sunshine), but
+  `moonlight-host`'s virtual pads are Xbox 360 pads, so it advertises none of it. It needs a
+  virtual DualShock 4 / DualSense (ViGEm DS4, uhid on Linux).
+- Touchscreen and pen input: the protocol encoders are in `moonlight-stream`, but the client
+  app doesn't capture touch or pen events yet.
 - Batched UDP I/O: `sendmmsg` / UDP GSO on the Linux host and `recvmmsg` on Linux clients
   (macOS has no public equivalent). One syscall per packet is now the largest CPU cost in the
   transport.

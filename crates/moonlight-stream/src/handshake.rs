@@ -52,7 +52,14 @@ pub struct Negotiated {
     pub app_version: AppVersion,
     /// Reference frame invalidation in use (host + decoder support it for this codec).
     pub rfi: bool,
+    /// Sunshine's `x-ss-general.featureFlags` (`FF_*`): which input extensions the host takes.
+    pub feature_flags: u32,
 }
+
+/// The host accepts touch and pen events.
+pub const FF_PEN_TOUCH_EVENTS: u32 = 0x01;
+/// The host accepts controller touchpad and motion events.
+pub const FF_CONTROLLER_TOUCH_EVENTS: u32 = 0x02;
 
 pub struct HandshakeParams<'a> {
     pub host: IpAddr,
@@ -101,6 +108,7 @@ pub fn perform(
         sdp.contains("x-nv-video[0].refPicInvalidation") && p.rfi_formats.intersects(video_format);
     let enc_supported = rtsp::sdp_attr_u32(&sdp, "x-ss-general.encryptionSupported").unwrap_or(0);
     let enc_requested = rtsp::sdp_attr_u32(&sdp, "x-ss-general.encryptionRequested").unwrap_or(0);
+    let feature_flags = rtsp::sdp_attr_u32(&sdp, "x-ss-general.featureFlags").unwrap_or(0);
     let channels = cfg.audio.channel_count() as u8;
     let high_quality_audio =
         cfg.bitrate_kbps >= HIGH_AUDIO_BITRATE_THRESHOLD && (!p.remote || channels <= 2);
@@ -205,6 +213,7 @@ pub fn perform(
         packet_size,
         app_version,
         rfi,
+        feature_flags: if app_version.is_sunshine() { feature_flags } else { 0 },
     })
 }
 

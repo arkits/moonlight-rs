@@ -25,7 +25,7 @@ pub mod video;
 
 pub use input::InputSender;
 pub use moonlight_common::stream_config::{AudioConfig, StreamConfig, VideoFormats};
-pub use session::{Session, SessionEvent, SessionParams, TerminationReason};
+pub use session::{AdaptiveTriggers, Session, SessionEvent, SessionParams, TerminationReason};
 pub use video::{AccessUnit, VideoDecoder, VideoStats};
 
 #[derive(Debug, thiserror::Error)]

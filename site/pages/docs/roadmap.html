@@ -18,12 +18,16 @@
     direct NVENC with RFI; HDR10 end to end; CI</li>
   <li>Benchmarks and the transport work they drove: vectorised Reed-Solomon (NEON, AVX2, SSSE3), a single-buffer
     packetizer, a vectorised start-code scan, video sends on their own thread, and the VideoToolbox low-latency fallback</li>
+  <li>Client: controller touchpads, motion sensors (at the rate the host asks for) and battery state, plus host LED
+    colours and DualSense adaptive triggers, working with Sunshine</li>
 </ol>
 
 <h2>Next</h2>
 <ul>
   <li>Host video encryption (<code>SS_ENC_VIDEO</code>)</li>
-  <li>Touch and pen, controller motion sensors, touchpad, battery state, DualSense LEDs and adaptive triggers</li>
+  <li>Host side of the extended controller input: a virtual DualShock 4 / DualSense that takes touchpad, motion and
+    battery events, LED colours and adaptive triggers</li>
+  <li>Touchscreen and pen capture in the client app (the protocol encoders exist)</li>
   <li>Batched UDP I/O on Linux: <code>sendmmsg</code> / UDP GSO on the host and <code>recvmmsg</code> on clients</li>
   <li>Reference frame invalidation for AMF, QSV and x264</li>
   <li>Linux zero-copy capture (KMS or PipeWire DMA-BUF) and VAAPI encoding</li>
