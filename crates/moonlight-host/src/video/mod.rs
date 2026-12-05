@@ -3,6 +3,8 @@
 pub mod capture;
 pub mod encoder;
 pub mod packetizer;
+#[cfg(has_x264)]
+pub mod x264;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub mod nvenc;
 #[cfg(target_os = "macos")]

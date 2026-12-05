@@ -18,6 +18,7 @@
     direct NVENC with RFI; HDR10 end to end; CI</li>
   <li>Benchmarks and the transport work they drove: vectorised Reed-Solomon (NEON, AVX2, SSSE3), a single-buffer
     packetizer, a vectorised start-code scan, video sends on their own thread, and the VideoToolbox low-latency fallback</li>
+  <li>Reference frame invalidation for software H.264 through libx264 directly</li>
 </ol>
 
 <h2>Next</h2>
@@ -25,7 +26,7 @@
   <li>Host video encryption (<code>SS_ENC_VIDEO</code>)</li>
   <li>Touch and pen, controller motion sensors, touchpad, battery state, DualSense LEDs and adaptive triggers</li>
   <li>Batched UDP I/O on Linux: <code>sendmmsg</code> / UDP GSO on the host and <code>recvmmsg</code> on clients</li>
-  <li>Reference frame invalidation for AMF, QSV and x264</li>
+  <li>Reference frame invalidation for AMF and QSV</li>
   <li>Linux zero-copy capture (KMS or PipeWire DMA-BUF) and VAAPI encoding</li>
   <li>Rumble from uinput pads on Linux and from the macOS HID pad</li>
   <li>Parity for frames beyond four FEC blocks</li>

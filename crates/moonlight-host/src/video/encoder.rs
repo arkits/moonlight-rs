@@ -13,7 +13,7 @@ use ffmpeg_sys_next as ff;
 use super::capture::{AvFrame, Frame};
 
 /// `SWS_BILINEAR`: a `#define` before FFmpeg 8, an enum after — same value.
-const SWS_BILINEAR: c_int = 2;
+pub(super) const SWS_BILINEAR: c_int = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Codec {
@@ -55,7 +55,7 @@ impl Colorimetry {
     pub fn from_csc_mode(mode: u32) -> Self {
         Self { full_range: mode & 1 != 0, space: mode >> 1, hdr: false }
     }
-    fn sws_cs(self) -> c_int {
+    pub(super) fn sws_cs(self) -> c_int {
         match self.space {
             1 => ff::SWS_CS_ITU709 as c_int,
             2 => ff::SWS_CS_BT2020 as c_int,
@@ -109,6 +109,11 @@ pub trait VideoEncoder: Send {
 /// Open the best encoder for this frame source: VideoToolbox directly on macOS
 /// (zero-copy IOSurfaces, low-latency rate control, LTR-based recovery), FFmpeg otherwise.
 pub fn open_for(cfg: EncoderConfig, first: &Frame) -> anyhow::Result<Box<dyn VideoEncoder>> {
+    // `MOONLIGHT_HOST_ENCODER=x264` skips hardware encoders (testing loss recovery).
+    #[cfg(has_x264)]
+    if cfg.codec == Codec::H264 && std::env::var("MOONLIGHT_HOST_ENCODER").is_ok_and(|v| v == "x264") {
+        return Ok(Box::new(super::x264::X264Encoder::open(cfg)?));
+    }
     #[cfg(target_os = "macos")]
     if cfg.codec != Codec::Av1 && std::env::var_os("MOONLIGHT_HOST_FFMPEG_ENCODER").is_none() {
         match super::vt::VtEncoder::open(cfg) {
@@ -128,7 +133,16 @@ pub fn open_for(cfg: EncoderConfig, first: &Frame) -> anyhow::Result<Box<dyn Vid
         #[cfg(target_os = "macos")]
         Frame::PixelBuffer(_) => None,
     };
-    Ok(Box::new(Encoder::open_input(cfg, hw)?))
+    let enc = Encoder::open_input(cfg, hw)?;
+    // Software H.264: drive libx264 directly, which adds reference frame invalidation.
+    #[cfg(has_x264)]
+    if enc.name == "libx264" {
+        match super::x264::X264Encoder::open(cfg) {
+            Ok(x) => return Ok(Box::new(x)),
+            Err(e) => tracing::warn!("direct x264: {e:#}; using FFmpeg's libx264"),
+        }
+    }
+    Ok(Box::new(enc))
 }
 
 /// A GPU surface format the capture produces, which some encoders take directly.
@@ -178,7 +192,7 @@ pub struct Encoder {
 // The FFmpeg objects are only touched from the thread that owns the encoder.
 unsafe impl Send for Encoder {}
 
-fn err_str(code: c_int) -> String {
+pub(super) fn err_str(code: c_int) -> String {
     let mut buf = [0 as std::ffi::c_char; 128];
     unsafe {
         ff::av_strerror(code, buf.as_mut_ptr(), buf.len());

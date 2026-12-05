@@ -2,7 +2,7 @@
 FROM debian:trixie
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates curl build-essential cmake pkg-config clang libclang-dev git \
-      libavcodec-dev libavutil-dev libswscale-dev libavformat-dev libavdevice-dev libva-dev \
+      libavcodec-dev libx264-dev libavutil-dev libswscale-dev libavformat-dev libavdevice-dev libva-dev \
       libasound2-dev libopus-dev libudev-dev \
       libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxtst-dev \
       libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev \

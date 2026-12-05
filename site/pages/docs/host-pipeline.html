@@ -18,9 +18,15 @@
 <p>Set <code>MOONLIGHT_HOST_FFMPEG_ENCODER=1</code> to skip the direct VideoToolbox and NVENC encoders and go through FFmpeg.</p>
 
 <h2>Loss recovery</h2>
-<p>VideoToolbox (with long-term references) and direct NVENC (<code>NvEncInvalidateRefFrames</code>) support reference
-  frame invalidation. When a client reports lost frames, the next frame predicts from a reference the client is known
-  to have. The other encoders answer with a keyframe.</p>
+<p>VideoToolbox (with long-term references), direct NVENC (<code>NvEncInvalidateRefFrames</code>) and software H.264
+  support reference frame invalidation. When a client reports lost frames, the next frame predicts from a reference the
+  client is known to have. The other encoders answer with a keyframe.</p>
+<p>Software H.264 goes through libx264 directly, not FFmpeg's wrapper, because only the library has
+  <code>x264_encoder_invalidate_reference</code>. For clients that can do H.264 invalidation it keeps four reference
+  frames, which costs about 5&nbsp;% more encode time. A loss older than those four frames still costs a keyframe.
+  Desktop Moonlight clients, including this one, only use invalidation for HEVC and AV1, so this mostly helps clients
+  that also do it for H.264, such as Moonlight on Android with some decoders. Builds without libx264 headers (the
+  Windows FFmpeg bundle) keep FFmpeg's libx264.</p>
 
 <h3>VideoToolbox low-latency fallback</h3>
 <p>VideoToolbox's low-latency mode, the one with long-term references, takes longer per frame than its standard mode.

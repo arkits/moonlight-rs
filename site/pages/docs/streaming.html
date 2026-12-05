@@ -39,7 +39,7 @@
 <h2>Loss and recovery</h2>
 <p>Video packets carry Reed-Solomon parity, so most loss is repaired without a retransmit. When a frame can't be
   recovered, the client asks the host to invalidate the references it's missing. Encoders that support it (on moonlight-host,
-  VideoToolbox and direct NVENC) answer with a small P-frame predicted from a frame the client has,
+  VideoToolbox, direct NVENC and software H.264) answer with a small P-frame predicted from a frame the client has,
   instead of a full keyframe.</p>
 <p>To try this on a clean network, drop a share of video packets on purpose:</p>
 <pre><code><span class="p">$ </span>MOONLIGHT_SIM_VIDEO_LOSS=5 cargo run -p moonlight-app --release</code></pre>

@@ -184,10 +184,11 @@ PIN it shows into the host terminal or the desktop app.
 - Streams use Sunshine's wire format: 20 % Reed-Solomon FEC in up to four blocks per frame,
   paced UDP sends, Opus CBR with 4+2 audio FEC on a steady 5 ms clock, AES-GCM control,
   encrypted RTSP, and AES-CBC audio when the client asks for it.
-- **Loss recovery:** VideoToolbox (long-term references) and direct NVENC
-  (`NvEncInvalidateRefFrames`) support reference frame invalidation. When a client reports lost
-  frames, the next frame predicts from a reference the client is known to have. The other
-  encoders answer with a keyframe.
+- **Loss recovery:** VideoToolbox (long-term references), direct NVENC
+  (`NvEncInvalidateRefFrames`) and software H.264 through libx264 directly
+  (`x264_encoder_invalidate_reference`) support reference frame invalidation. When a client
+  reports lost frames, the next frame predicts from a reference the client is known to have. The
+  other encoders answer with a keyframe.
 - **HDR:** HEVC Main10 with BT.2020/PQ from VideoToolbox (ScreenCaptureKit HDR on macOS 15+)
   and NVENC (10-bit desktop duplication). The host sends the HDR mode and metadata to the
   client.
