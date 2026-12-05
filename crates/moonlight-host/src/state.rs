@@ -33,6 +33,9 @@ pub struct HostState {
     pub clients: Vec<PairedClient>,
     #[serde(default = "default_apps")]
     pub apps: Vec<AppEntry>,
+    /// Access code for the browser client (generated on first start).
+    #[serde(default)]
+    pub web_code: String,
 }
 
 pub fn default_apps() -> Vec<AppEntry> {
@@ -52,7 +55,12 @@ pub fn state_path() -> PathBuf {
 impl HostState {
     pub fn load_or_create(path: &std::path::Path) -> anyhow::Result<Self> {
         if let Ok(bytes) = std::fs::read(path) {
-            return Ok(serde_json::from_slice(&bytes)?);
+            let mut state: Self = serde_json::from_slice(&bytes)?;
+            if state.web_code.is_empty() {
+                state.web_code = web_code();
+                state.save(path)?;
+            }
+            return Ok(state);
         }
         tracing::info!("generating host identity");
         let identity = moonlight_common::Identity::generate("NVIDIA GameStream Server")?;
@@ -61,6 +69,7 @@ impl HostState {
             uuid: uuid_like(),
             clients: Vec::new(),
             apps: default_apps(),
+            web_code: web_code(),
         };
         state.save(path)?;
         Ok(state)
@@ -82,6 +91,12 @@ impl HostState {
         std::fs::rename(tmp, path)?;
         Ok(())
     }
+}
+
+/// Eight characters from an alphabet without look-alikes (0/O, 1/I/L).
+pub fn web_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    (0..8).map(|_| ALPHABET[rand::random::<u32>() as usize % ALPHABET.len()] as char).collect()
 }
 
 fn uuid_like() -> String {

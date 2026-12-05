@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Moonlight Web</title>
+<style>
+  :root {
+    --bg: #0b0d12; --surface: #141821; --surface-2: #1c212d; --line: #2a3140;
+    --text: #e8ebf2; --muted: #9aa3b5; --dim: #6b7487; --accent: #7c9cff; --danger: #ff6b6b; --ok: #4fd18b;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+
+  /* ---- connect screen */
+  #connect { min-height: 100%; display: grid; place-items: center; padding: 24px 16px; }
+  .card { width: 100%; max-width: 420px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 24px; display: flex; flex-direction: column; gap: 18px; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .brand i { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+  h1 { margin: 0; font-size: 22px; font-weight: 600; }
+  .sub { margin: 4px 0 0; color: var(--muted); font-size: 13.5px; }
+  label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+  input, select { background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; outline: none; }
+  input:focus, select:focus { border-color: var(--accent); }
+  #code { font-family: var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .apps { display: flex; flex-direction: column; gap: 6px; }
+  .app { display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; padding: 11px 13px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--line); cursor: pointer; }
+  .app:hover { border-color: var(--accent); }
+  .app small { color: var(--ok); font-size: 12px; }
+  .primary { background: var(--accent); color: #0b0d12; border: 0; border-radius: 8px; padding: 10px 14px; font-weight: 600; cursor: pointer; }
+  .primary:disabled { opacity: .5; cursor: default; }
+  .msg { font-size: 13px; color: var(--danger); min-height: 1em; margin: 0; }
+  .hint { font-size: 12.5px; color: var(--dim); margin: 0; }
+  output { font-family: var(--mono); color: var(--text); }
+
+  /* ---- stream */
+  #stage { position: fixed; inset: 0; background: #000; }
+  #video { width: 100%; height: 100%; object-fit: contain; display: block; outline: none; touch-action: none; }
+  #bar { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 5px; border-radius: 11px; background: rgba(20,24,33,.88); border: 1px solid var(--line); backdrop-filter: blur(8px); transition: opacity .25s, transform .25s; max-width: calc(100% - 32px); }
+  @media (max-width: 760px) { #bar { flex-wrap: wrap; justify-content: center; } #stats { white-space: normal; text-align: center; } }
+  #bar.hide { opacity: 0; transform: translate(-50%, -8px); pointer-events: none; }
+  #bar button { background: transparent; border: 0; border-radius: 7px; padding: 6px 10px; cursor: pointer; font-size: 13px; color: var(--text); }
+  #bar button:hover { background: var(--surface-2); }
+  #bar button.danger { color: var(--danger); }
+  #stats { font-family: var(--mono); font-size: 12px; color: var(--muted); padding: 0 8px; white-space: nowrap; }
+  #toast { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); background: rgba(20,24,33,.92); border: 1px solid var(--line); border-radius: 9px; padding: 8px 14px; font-size: 13px; color: var(--muted); pointer-events: none; transition: opacity .3s; max-width: calc(100% - 32px); text-align: center; }
+  #toast.off { opacity: 0; }
+</style>
+</head>
+<body>
+
+<main id="connect">
+  <div class="card">
+    <div class="brand"><i></i>Moonlight Web</div>
+    <div>
+      <h1 id="title">Connect</h1>
+      <p class="sub" id="subtitle">Enter the access code shown in Moonlight Host.</p>
+    </div>
+
+    <form id="login" autocomplete="off">
+      <label>Access code
+        <input id="code" maxlength="8" spellcheck="false" placeholder="XXXXXXXX" required>
+      </label>
+    </form>
+
+    <div id="pick" hidden>
+      <div class="row">
+        <label>Resolution
+          <select id="res">
+            <option value="native">This screen</option>
+            <option value="1280x720">1280 × 720</option>
+            <option value="1920x1080" selected>1920 × 1080</option>
+            <option value="2560x1440">2560 × 1440</option>
+            <option value="3840x2160">3840 × 2160</option>
+          </select>
+        </label>
+        <label>Frame rate
+          <select id="fps">
+            <option>30</option><option selected>60</option><option>90</option><option>120</option>
+          </select>
+        </label>
+      </div>
+      <label style="margin-top:12px">Bitrate <output id="brout"></output>
+        <input id="bitrate" type="range" min="2" max="80" step="1" value="20">
+      </label>
+      <label style="margin-top:12px">Video codec
+        <select id="codec"></select>
+      </label>
+      <div class="apps" id="apps" style="margin-top:16px"></div>
+    </div>
+
+    <p class="msg" id="msg"></p>
+    <button class="primary" id="go" form="login">Continue</button>
+    <p class="hint" id="hint">Works best in Chrome, Edge or Firefox.</p>
+  </div>
+</main>
+
+<section id="stage" hidden>
+  <video id="video" autoplay playsinline tabindex="0"></video>
+  <div id="bar">
+    <span id="stats">connecting…</span>
+    <button id="mouse" title="Lock the pointer for games (Esc releases)">Capture mouse</button>
+    <button id="paste" title="Type this device's clipboard on the host">Paste text</button>
+    <button id="full">Fullscreen</button>
+    <button id="quit" class="danger">Disconnect</button>
+  </div>
+  <div id="toast" class="off"></div>
+</section>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+
+// ---------------------------------------------------------------- connect screen
+let code = store.get("ml-code") || "";
+$("code").value = code;
+$("bitrate").value = store.get("ml-bitrate") || 20;
+$("res").value = store.get("ml-res") || "1920x1080";
+$("fps").value = store.get("ml-fps") || "60";
+const showBitrate = () => ($("brout").textContent = `${$("bitrate").value} Mbps`);
+$("bitrate").oninput = showBitrate;
+showBitrate();
+
+async function api(path, body) {
+  const r = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: { "X-Access-Code": code, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+
+$("login").onsubmit = async (e) => {
+  e.preventDefault();
+  code = $("code").value.trim().toUpperCase();
+  $("msg").textContent = "";
+  $("go").disabled = true;
+  try {
+    const info = await api("/api/apps");
+    store.set("ml-code", code);
+    showApps(info);
+  } catch (err) {
+    $("msg").textContent = err.message === "wrong access code" ? "That code isn't right." : err.message;
+  } finally {
+    $("go").disabled = false;
+  }
+};
+
+// Codecs both sides can do. H.264 is the safe default: every browser decodes it in hardware.
+const CODECS = { h264: ["video/H264", "H.264"], h265: ["video/H265", "HEVC (H.265)"], av1: ["video/AV1", "AV1"] };
+function browserDecodes(mime) {
+  try { return RTCRtpReceiver.getCapabilities("video").codecs.some((c) => c.mimeType === mime); } catch { return false; }
+}
+function showCodecs(hostCodecs) {
+  const sel = $("codec");
+  sel.replaceChildren();
+  for (const id of hostCodecs || ["h264"]) {
+    if (!CODECS[id] || !browserDecodes(CODECS[id][0])) continue;
+    sel.append(new Option(CODECS[id][1], id));
+  }
+  const saved = store.get("ml-codec");
+  if (saved && [...sel.options].some((o) => o.value === saved)) sel.value = saved;
+}
+
+function showApps(info) {
+  showCodecs(info.codecs);
+  $("title").textContent = info.host;
+  $("subtitle").textContent = "Pick what to stream.";
+  $("login").hidden = $("go").hidden = true;
+  $("pick").hidden = false;
+  const list = $("apps");
+  list.replaceChildren();
+  for (const app of info.apps) {
+    const b = document.createElement("button");
+    b.className = "app";
+    b.type = "button";
+    b.append(app.title);
+    if (app.id === info.current) {
+      const s = document.createElement("small");
+      s.textContent = "running";
+      b.append(s);
+    }
+    b.onclick = () => start(app.id);
+    list.append(b);
+  }
+}
+
+if (code) $("login").requestSubmit();
+
+// ---------------------------------------------------------------- session
+let pc = null, chan = null, motion = null, statsTimer = null, padTimer = null;
+
+function streamSize() {
+  const v = $("res").value;
+  if (v !== "native") return v.split("x").map(Number);
+  const dpr = window.devicePixelRatio || 1;
+  return [Math.round(screen.width * dpr) & ~1, Math.round(screen.height * dpr) & ~1];
+}
+
+let starting = false;
+async function start(appId) {
+  if (starting || pc) return;
+  starting = true;
+  document.querySelectorAll(".app").forEach((b) => (b.disabled = true));
+  try { await startSession(appId); } finally {
+    starting = false;
+    document.querySelectorAll(".app").forEach((b) => (b.disabled = false));
+  }
+}
+
+async function startSession(appId) {
+  store.set("ml-bitrate", $("bitrate").value);
+  store.set("ml-res", $("res").value);
+  store.set("ml-fps", $("fps").value);
+  const codec = $("codec").value || "h264";
+  store.set("ml-codec", codec);
+  $("msg").textContent = "";
+  const [width, height] = streamSize();
+
+  pc = new RTCPeerConnection({ iceServers: [] });
+  const vt = pc.addTransceiver("video", { direction: "recvonly" });
+  pc.addTransceiver("audio", { direction: "recvonly" });
+  // Put the chosen codec first (the host only accepts that one).
+  try {
+    const caps = RTCRtpReceiver.getCapabilities("video").codecs;
+    const mime = CODECS[codec][0];
+    if (vt.setCodecPreferences) vt.setCodecPreferences([...caps.filter((c) => c.mimeType === mime), ...caps.filter((c) => c.mimeType !== mime)]);
+  } catch {}
+  chan = pc.createDataChannel("input", { ordered: true });
+  chan.binaryType = "arraybuffer";
+  chan.onmessage = (e) => onFeedback(new DataView(e.data));
+  // Motion supersedes itself: never retransmit it or hold later messages behind a loss.
+  motion = pc.createDataChannel("motion", { ordered: false, maxRetransmits: 0 });
+
+  const stream = new MediaStream();
+  pc.ontrack = (e) => {
+    // Play frames as soon as they decode (Chromium; others ignore it).
+    try { e.receiver.jitterBufferTarget = 0; } catch {}
+    try { e.receiver.playoutDelayHint = 0; } catch {}
+    stream.addTrack(e.track);
+    $("video").srcObject = stream;
+  };
+  const me = pc;
+  let blip = null;
+  pc.onconnectionstatechange = () => {
+    if (pc !== me) return;
+    clearTimeout(blip);
+    const st = pc.connectionState;
+    if (st === "failed") stop("Couldn't reach the host's UDP port 47992.");
+    else if (st === "closed") stop("Disconnected.");
+    // "disconnected" is often a brief blip (Wi-Fi roaming): give it a few seconds.
+    else if (st === "disconnected") blip = setTimeout(() => { if (pc === me && pc.connectionState !== "connected") stop("Disconnected."); }, 4000);
+  };
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  try {
+    const answer = await api("/api/session", {
+      offer: { type: "offer", sdp: pc.localDescription.sdp },
+      app_id: appId, width, height,
+      fps: Number($("fps").value),
+      bitrate_kbps: Number($("bitrate").value) * 1000,
+      codec,
+    });
+    // The host sends stereo Opus; without this Chrome decodes it as mono.
+    answer.sdp = answer.sdp.replace(/(a=fmtp:\d+ [^\r\n]*useinbandfec=1)/, "$1;stereo=1;sprop-stereo=1");
+    await pc.setRemoteDescription(answer);
+  } catch (err) {
+    pc.close(); pc = null;
+    $("msg").textContent = err.message;
+    return;
+  }
+  $("connect").hidden = true;
+  $("stage").hidden = false;
+  $("video").focus();
+  toast("Click the video to control it. Capture mouse for games.");
+  statsTimer = setInterval(updateStats, 1000);
+  // Motion messages can be lost; resending controller state keeps a dropped
+  // "stick released" from leaving a stick held on the host.
+  padTimer = setInterval(resendPads, 100);
+  requestAnimationFrame(pollPads);
+}
+
+function stop(reason) {
+  clearInterval(statsTimer);
+  clearInterval(padTimer);
+  if (document.pointerLockElement) document.exitPointerLock();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  releaseAll();
+  if (pc) { const p = pc; pc = null; chan = motion = null; p.close(); }
+  $("video").srcObject = null;
+  $("stage").hidden = true;
+  $("connect").hidden = false;
+  $("msg").textContent = reason || "";
+}
+
+$("quit").onclick = async () => {
+  try { await api("/api/end", {}); } catch {}
+  stop();
+};
+
+// ---------------------------------------------------------------- stats
+let prev = null;
+async function updateStats() {
+  if (!pc) return;
+  const r = await pc.getStats();
+  let v = null, pair = null;
+  r.forEach((s) => {
+    if (s.type === "inbound-rtp" && s.kind === "video") v = s;
+    if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") pair = s;
+  });
+  if (!v) return;
+  const parts = [];
+  if (v.frameWidth) parts.push(`${v.frameWidth}×${v.frameHeight}`);
+  if (v.framesPerSecond != null) parts.push(`${Math.round(v.framesPerSecond)} fps`);
+  if (prev) {
+    const dt = (v.timestamp - prev.timestamp) / 1000;
+    parts.push(`${((v.bytesReceived - prev.bytesReceived) * 8 / 1e6 / dt).toFixed(1)} Mbps`);
+    const dec = v.totalDecodeTime - prev.totalDecodeTime, n = v.framesDecoded - prev.framesDecoded;
+    if (n > 0) parts.push(`dec ${(dec / n * 1000).toFixed(1)} ms`);
+    const jb = v.jitterBufferDelay - prev.jitterBufferDelay, je = v.jitterBufferEmittedCount - prev.jitterBufferEmittedCount;
+    if (je > 0) parts.push(`buf ${(jb / je * 1000).toFixed(0)} ms`);
+  }
+  if (pair && pair.currentRoundTripTime != null) parts.push(`rtt ${(pair.currentRoundTripTime * 1000).toFixed(0)} ms`);
+  if (v.packetsLost) parts.push(`lost ${v.packetsLost}`);
+  $("stats").textContent = parts.join(" · ");
+  prev = v;
+}
+
+let barTimer = null;
+function showBar() {
+  $("bar").classList.remove("hide");
+  clearTimeout(barTimer);
+  barTimer = setTimeout(() => { if (!$("bar").matches(":hover")) $("bar").classList.add("hide"); }, 2500);
+}
+let toastTimer = null;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").classList.remove("off");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.add("off"), 3500);
+}
+
+// ---------------------------------------------------------------- input → host
+// Message layout: see crates/moonlight-host/src/web/input.rs.
+const MOTION = new Set([0x02, 0x03, 0x07]);
+function send(type, build, size, reliable = false) {
+  const ch = !reliable && MOTION.has(type) && motion && motion.readyState === "open" ? motion : chan;
+  if (!ch || ch.readyState !== "open") return;
+  const buf = new ArrayBuffer(1 + size), d = new DataView(buf);
+  d.setUint8(0, type);
+  build(d);
+  ch.send(buf);
+}
+const clampI16 = (v) => Math.max(-32768, Math.min(32767, Math.round(v)));
+
+// Keyboard: KeyboardEvent.code → Windows virtual-key code.
+const VK = {
+  Backspace: 0x08, Tab: 0x09, Enter: 0x0D, NumpadEnter: 0x0D, ShiftLeft: 0xA0, ShiftRight: 0xA1, ControlLeft: 0xA2, ControlRight: 0xA3,
+  AltLeft: 0xA4, AltRight: 0xA5, Pause: 0x13, CapsLock: 0x14, Escape: 0x1B, Space: 0x20, PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
+  ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28, PrintScreen: 0x2C, Insert: 0x2D, Delete: 0x2E,
+  MetaLeft: 0x5B, MetaRight: 0x5C, OSLeft: 0x5B, OSRight: 0x5C, ContextMenu: 0x5D,
+  NumpadMultiply: 0x6A, NumpadAdd: 0x6B, NumpadSubtract: 0x6D, NumpadDecimal: 0x6E, NumpadDivide: 0x6F, NumLock: 0x90, ScrollLock: 0x91,
+  Semicolon: 0xBA, Equal: 0xBB, Comma: 0xBC, Minus: 0xBD, Period: 0xBE, Slash: 0xBF, Backquote: 0xC0,
+  BracketLeft: 0xDB, Backslash: 0xDC, BracketRight: 0xDD, Quote: 0xDE, IntlBackslash: 0xE2,
+};
+for (let i = 0; i < 26; i++) VK["Key" + String.fromCharCode(65 + i)] = 0x41 + i;
+for (let i = 0; i < 10; i++) { VK["Digit" + i] = 0x30 + i; VK["Numpad" + i] = 0x60 + i; }
+for (let i = 1; i <= 24; i++) VK["F" + i] = 0x6F + i;
+
+const down = new Set();
+const mods = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
+function key(e, isDown) {
+  if (!pc || $("stage").hidden) return;
+  const vk = VK[e.code];
+  if (vk === undefined) return;
+  // Without Keyboard Lock the browser keeps Esc for leaving pointer lock / fullscreen.
+  if (e.code === "Escape" && document.pointerLockElement && !navigator.keyboard) return;
+  e.preventDefault();
+  if (isDown) down.add(vk); else down.delete(vk);
+  send(0x01, (d) => { d.setUint8(1, vk); d.setUint8(2, isDown ? 1 : 0); d.setUint8(3, mods(e)); }, 3);
+}
+addEventListener("keydown", (e) => key(e, true));
+addEventListener("keyup", (e) => key(e, false));
+
+const buttonsDown = new Set();
+function releaseAll() {
+  for (const vk of down) send(0x01, (d) => { d.setUint8(1, vk); d.setUint8(2, 0); d.setUint8(3, 0); }, 3);
+  for (const b of buttonsDown) send(0x04, (d) => { d.setUint8(1, b); d.setUint8(2, 0); }, 2);
+  down.clear(); buttonsDown.clear();
+}
+// Switching tabs/windows would otherwise leave keys stuck down on the host.
+addEventListener("blur", releaseAll);
+document.addEventListener("visibilitychange", () => document.hidden && releaseAll());
+
+// Mouse: absolute over the picture, relative while the pointer is locked.
+const video = $("video");
+function contentRect() {
+  const r = video.getBoundingClientRect(), vw = video.videoWidth || 16, vh = video.videoHeight || 9;
+  const s = Math.min(r.width / vw, r.height / vh), w = vw * s, h = vh * s;
+  return { x: r.left + (r.width - w) / 2, y: r.top + (r.height - h) / 2, w, h, vw, vh };
+}
+// `reliable`: the position must arrive before a button press that follows it.
+function sendPosition(e, reliable = false) {
+  const c = contentRect();
+  const x = (e.clientX - c.x) / c.w, y = (e.clientY - c.y) / c.h;
+  if (x < 0 || y < 0 || x > 1 || y > 1) return;
+  send(0x03, (d) => {
+    d.setUint16(1, Math.round(x * c.vw), true); d.setUint16(3, Math.round(y * c.vh), true);
+    d.setUint16(5, c.vw, true); d.setUint16(7, c.vh, true);
+  }, 8, reliable);
+}
+video.addEventListener("pointermove", (e) => {
+  showBar();
+  if (document.pointerLockElement === video) {
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    let dx = 0, dy = 0;
+    for (const c of evs.length ? evs : [e]) { dx += c.movementX; dy += c.movementY; }
+    if (dx || dy) send(0x02, (d) => { d.setInt16(1, clampI16(dx), true); d.setInt16(3, clampI16(dy), true); }, 4);
+    return;
+  }
+  sendPosition(e);
+});
+const BUTTON = [1, 2, 3, 4, 5];  // DOM button 0 left, 1 middle, 2 right, 3 back, 4 forward
+function mouseButton(e, isDown) {
+  if (e.button < 0 || e.button > 4) return;
+  e.preventDefault();
+  video.focus();
+  const b = BUTTON[e.button];
+  if (isDown) buttonsDown.add(b); else buttonsDown.delete(b);
+  send(0x04, (d) => { d.setUint8(1, b); d.setUint8(2, isDown ? 1 : 0); }, 2);
+}
+video.addEventListener("pointerdown", (e) => {
+  video.setPointerCapture(e.pointerId);
+  // A tap has no hover before it: move there first, then press.
+  if (document.pointerLockElement !== video) sendPosition(e, true);
+  mouseButton(e, true);
+});
+// The browser took the touch over (a system gesture): let go of whatever was held.
+video.addEventListener("pointercancel", () => {
+  for (const b of buttonsDown) send(0x04, (d) => { d.setUint8(1, b); d.setUint8(2, 0); }, 2);
+  buttonsDown.clear();
+});
+video.addEventListener("pointerup", (e) => mouseButton(e, false));
+video.addEventListener("contextmenu", (e) => e.preventDefault());
+video.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1.2;
+  if (e.deltaY) send(0x05, (d) => d.setInt16(1, clampI16(-e.deltaY * unit), true), 2);
+  if (e.deltaX) send(0x06, (d) => d.setInt16(1, clampI16(e.deltaX * unit), true), 2);
+}, { passive: false });
+
+$("mouse").onclick = async () => {
+  try { await video.requestPointerLock({ unadjustedMovement: true }); }
+  catch { try { await video.requestPointerLock(); } catch {} }
+};
+document.addEventListener("pointerlockchange", () => {
+  const locked = document.pointerLockElement === video;
+  $("mouse").textContent = locked ? "Release mouse" : "Capture mouse";
+  if (locked) toast(navigator.keyboard ? "Hold Esc to release the mouse." : "Press Esc to release the mouse.");
+});
+$("paste").onclick = async () => {
+  try {
+    const text = await navigator.clipboard.readText();
+    if (!text) return toast("The clipboard is empty.");
+    const bytes = new TextEncoder().encode(text.slice(0, 4000));
+    // Keep each message well under the data channel's size limit.
+    for (let i = 0; i < bytes.length; i += 1000) {
+      const part = bytes.slice(i, i + 1000);
+      send(0x08, (d) => new Uint8Array(d.buffer, 1).set(part), part.length);
+    }
+    toast(`Typed ${text.length} characters.`);
+  } catch {
+    toast("The browser didn't allow reading the clipboard.");
+  }
+  video.focus();
+};
+$("full").onclick = async () => {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  await $("stage").requestFullscreen().catch(() => {});
+  // Chromium: let shortcuts like Alt+Tab and Esc reach the host while fullscreen.
+  if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {});
+};
+document.addEventListener("fullscreenchange", () => {
+  $("full").textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+});
+$("stage").addEventListener("pointermove", showBar);
+
+// Gamepads (standard mapping) → Moonlight controller state.
+const PAD_BITS = [0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0, 0, 0x0020, 0x0010, 0x0040, 0x0080, 0x0001, 0x0002, 0x0004, 0x0008, 0x0400];
+const lastPad = [];
+const announced = new Set();
+function pollPads() {
+  if (!pc) return;
+  const pads = navigator.getGamepads ? [...navigator.getGamepads()] : [];
+  let mask = 0;
+  pads.forEach((p, i) => { if (p && p.connected && i < 16) mask |= 1 << i; });
+  pads.forEach((p, i) => {
+    if (!p || !p.connected || i >= 16) return;
+    if (!announced.has(i)) {
+      announced.add(i);
+      send(0x09, (d) => d.setUint8(1, i), 1);
+      toast(`Controller ${i + 1} connected`);
+    }
+    let buttons = 0;
+    p.buttons.forEach((b, j) => { if (b.pressed && PAD_BITS[j]) buttons |= PAD_BITS[j]; });
+    const trig = (j) => Math.round((p.buttons[j] ? p.buttons[j].value : 0) * 255);
+    const axis = (j, flip) => clampI16((p.axes[j] || 0) * (flip ? -32767 : 32767));
+    const state = [mask, buttons, trig(6), trig(7), axis(0), axis(1, true), axis(2), axis(3, true)];
+    if (lastPad[i] && lastPad[i].every((v, k) => v === state[k])) return;
+    lastPad[i] = state;
+    send(0x07, (d) => {
+      d.setUint8(1, i); d.setUint16(2, mask, true); d.setUint32(4, buttons >>> 0, true);
+      d.setUint8(8, state[2]); d.setUint8(9, state[3]);
+      for (let k = 0; k < 4; k++) d.setInt16(10 + k * 2, state[4 + k], true);
+    }, 17);
+  });
+  for (const i of announced) {
+    if (!(mask & (1 << i))) {
+      announced.delete(i); lastPad[i] = null;
+      // Reliable: this message is never resent.
+      send(0x07, (d) => { d.setUint8(1, i); d.setUint16(2, mask, true); }, 17, true);
+    }
+  }
+  requestAnimationFrame(pollPads);
+}
+
+function resendPads() {
+  lastPad.forEach((state, i) => {
+    if (!state) return;
+    send(0x07, (d) => {
+      d.setUint8(1, i); d.setUint16(2, state[0], true); d.setUint32(4, state[1] >>> 0, true);
+      d.setUint8(8, state[2]); d.setUint8(9, state[3]);
+      for (let k = 0; k < 4; k++) d.setInt16(10 + k * 2, state[4 + k], true);
+    }, 17);
+  });
+}
+
+function onFeedback(d) {
+  if (d.byteLength >= 1 && d.getUint8(0) === 0x82) return stop("The host ended the stream.");
+  if (d.byteLength >= 6 && d.getUint8(0) === 0x81) {
+    const pad = navigator.getGamepads ? navigator.getGamepads()[d.getUint8(1)] : null;
+    const act = pad && pad.vibrationActuator;
+    if (!act) return;
+    const low = d.getUint16(2, true) / 65535, high = d.getUint16(4, true) / 65535;
+    if (low === 0 && high === 0) act.reset && act.reset();
+    else act.playEffect("dual-rumble", { duration: 5000, strongMagnitude: low, weakMagnitude: high }).catch(() => {});
+  }
+}
+</script>
+</body>
+</html>

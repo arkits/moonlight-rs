@@ -145,6 +145,11 @@ impl Host {
         }))
     }
 
+    /// Access code the browser client must present.
+    pub fn web_code(&self) -> String {
+        self.state.lock().unwrap().web_code.clone()
+    }
+
     pub fn uuid(&self) -> String {
         self.state.lock().unwrap().uuid.clone()
     }
@@ -179,7 +184,7 @@ impl Host {
 
     /// The running stream's live statistics.
     pub fn live(&self) -> Option<crate::stream::LiveStats> {
-        self.stream.lock().unwrap().as_ref().map(|s| s.shared.live.lock().unwrap().clone())
+        self.stream.lock().unwrap().as_ref().filter(|s| !s.shared.stopping()).map(|s| s.shared.live.lock().unwrap().clone())
     }
 
     pub fn remove_client(&self, unique_id: &str) {

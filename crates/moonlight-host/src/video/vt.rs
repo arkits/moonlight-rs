@@ -538,6 +538,22 @@ pub struct VtEncoder {
 unsafe impl Send for VtEncoder {}
 
 impl VtEncoder {
+    /// Set the average bitrate, and cap any one second at 1.5× it so keyframes can't
+    /// blow the client's buffer. Returns whether VideoToolbox accepted both.
+    fn apply_bitrate(&self, kbps: u32) -> bool {
+        let set = |name: &str, value: CFType| -> OSStatus {
+            match vt_key(name) {
+                Some(k) => unsafe { VTSessionSetProperty(self.session, k.as_concrete_TypeRef(), value.as_CFTypeRef()) },
+                None => -1,
+            }
+        };
+        let bytes_per_sec = kbps as f64 * 1000.0 / 8.0;
+        let limits = CFArray::from_CFTypes(&[CFNumber::from(bytes_per_sec * 1.5).as_CFType(), CFNumber::from(1.0f64).as_CFType()]);
+        let a = set("kVTCompressionPropertyKey_AverageBitRate", CFNumber::from(kbps as i64 * 1000).as_CFType());
+        let b = set("kVTCompressionPropertyKey_DataRateLimits", limits.as_CFType());
+        a == 0 && b == 0
+    }
+
     pub fn open(cfg: EncoderConfig) -> anyhow::Result<Self> {
         // Low-latency rate control is what enables long-term references (loss recovery
         // without keyframes), but it encodes ~2 ms slower per frame on Apple silicon.
@@ -601,11 +617,7 @@ impl VtEncoder {
         set("kVTCompressionPropertyKey_RealTime", t.clone());
         set("kVTCompressionPropertyKey_AllowFrameReordering", f.clone());
         set("kVTCompressionPropertyKey_ExpectedFrameRate", CFNumber::from(cfg.fps as i32).as_CFType());
-        set("kVTCompressionPropertyKey_AverageBitRate", CFNumber::from(cfg.bitrate_kbps as i64 * 1000).as_CFType());
-        // Cap any one second at the target too, so keyframes can't blow the client's buffer.
-        let bytes_per_sec = cfg.bitrate_kbps as f64 * 1000.0 / 8.0;
-        let limits = CFArray::from_CFTypes(&[CFNumber::from(bytes_per_sec * 1.5).as_CFType(), CFNumber::from(1.0f64).as_CFType()]);
-        set("kVTCompressionPropertyKey_DataRateLimits", limits.as_CFType());
+        enc.apply_bitrate(cfg.bitrate_kbps);
         set("kVTCompressionPropertyKey_MaxKeyFrameInterval", CFNumber::from(i32::MAX).as_CFType());
         set("kVTCompressionPropertyKey_MaxFrameDelayCount", CFNumber::from(0).as_CFType());
         set("kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality", t.clone());
@@ -767,6 +779,11 @@ fn cv_key(name: &str) -> Option<CFString> {
 impl VideoEncoder for VtEncoder {
     fn name(&self) -> &str {
         &self.name
+    }
+    fn set_bitrate(&mut self, kbps: u32) -> bool {
+        // VideoToolbox takes rate-control changes between frames.
+        self.cfg.bitrate_kbps = kbps;
+        self.apply_bitrate(kbps)
     }
     fn encode(&mut self, frame: &Frame, index: u32, req: Request, out: &mut dyn FnMut(EncodedFrame)) -> anyhow::Result<()> {
         match frame {
