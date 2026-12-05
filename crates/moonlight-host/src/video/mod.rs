@@ -265,7 +265,10 @@ fn encode_loop(
             };
             t.bytes += au.data.len();
             let started = Instant::now();
-            packetizer.packetize(au.data, kind, latency, ts, &mut packets);
+            if !packetizer.packetize(au.data, kind, latency, ts, &mut packets) {
+                // The client sees the gap and asks for recovery.
+                tracing::warn!(bytes = au.data.len(), max = packetizer.max_frame_len(), "frame too large to send; dropped");
+            }
             t.packetize += started.elapsed();
         })?;
         let encoded = Instant::now();

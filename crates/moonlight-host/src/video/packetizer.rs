@@ -6,8 +6,12 @@
 //! payload = (first packet only) short frame header(8) ‖ bitstream…
 //! ```
 //!
-//! A frame is cut into 1–4 FEC blocks of at most 255 shards; each block gets
-//! `ceil(data × fec% / 100)` parity packets (at least `minRequiredFecPackets`).
+//! A frame is cut into 1–4 FEC blocks; each block gets `ceil(data × fec% / 100)`
+//! parity packets (at least `minRequiredFecPackets`). Reed-Solomon over GF(256)
+//! allows 255 shards per block, so a frame too large for four blocks at the full
+//! percentage gets as much parity as still fits; a block of more than 255 data
+//! packets gets none. The header counts at most 1023 data packets per block, so
+//! larger frames cannot be sent at all.
 
 use moonlight_stream::fec;
 
@@ -16,6 +20,8 @@ const NV_LEN: usize = 16;
 const HEADER_LEN: usize = RTP_LEN + NV_LEN;
 const MAX_FEC_BLOCKS: usize = 4;
 const RS_MAX_SHARDS: usize = 255;
+/// Data packets a block can have: the field in the FEC header is 10 bits wide.
+const MAX_BLOCK_DATA: usize = 1023;
 const FLAG_CONTAINS_PIC_DATA: u8 = 0x1;
 const FLAG_EOF: u8 = 0x2;
 const FLAG_SOF: u8 = 0x4;
@@ -48,9 +54,23 @@ impl Packetizer {
         self.frame_index
     }
 
+    /// Largest access unit [`Self::packetize`] can send.
+    pub fn max_frame_len(&self) -> usize {
+        MAX_FEC_BLOCKS * MAX_BLOCK_DATA * (self.blocksize() - HEADER_LEN) - 8
+    }
+
     /// Packetize one access unit. The finished packets are appended to `out` in send
     /// order, end to end: every packet is exactly [`Self::blocksize`] bytes.
-    pub fn packetize(&mut self, au: &[u8], frame_type: u8, latency_100us: u16, rtp_timestamp: u32, out: &mut Vec<u8>) {
+    ///
+    /// Returns `false` for an access unit longer than [`Self::max_frame_len`], which the
+    /// wire format cannot describe: nothing is appended, but the frame index is used up,
+    /// so the client sees a lost frame and asks for recovery.
+    #[must_use]
+    pub fn packetize(&mut self, au: &[u8], frame_type: u8, latency_100us: u16, rtp_timestamp: u32, out: &mut Vec<u8>) -> bool {
+        if au.len() > self.max_frame_len() {
+            self.frame_index = self.frame_index.wrapping_add(1);
+            return false;
+        }
         let blocksize = self.blocksize();
         let payload_bs = blocksize - HEADER_LEN;
 
@@ -70,14 +90,11 @@ impl Packetizer {
         // Bytes the packets occupy before padding (the last one is short).
         let unpadded = (chunks - 1) * blocksize + HEADER_LEN + last_len;
 
-        let mut fec_pct = self.fec_percentage;
+        let fec_pct = self.fec_percentage;
         let max_ds = RS_MAX_SHARDS * 100 / (100 + fec_pct);
-        let mut blocks = unpadded.div_ceil(max_ds * blocksize).max(1);
-        if blocks > MAX_FEC_BLOCKS {
-            tracing::warn!(bytes = au.len(), "frame too large for FEC; sending without parity");
-            fec_pct = 0;
-            blocks = MAX_FEC_BLOCKS;
-        }
+        // Past four blocks, the blocks just grow: the per-block clamp below trims their
+        // parity to what Reed-Solomon can still cover.
+        let blocks = unpadded.div_ceil(max_ds * blocksize).clamp(1, MAX_FEC_BLOCKS);
         // Data packets per block; the last block takes whatever is left.
         let per_block = (unpadded / blocks).div_ceil(blocksize);
 
@@ -126,9 +143,14 @@ impl Packetizer {
                 pct = 100 * ps / ds;
             }
             if ds + ps > RS_MAX_SHARDS {
+                // Clients derive the parity count from the percentage, so pick the
+                // largest percentage whose parity still fits.
                 ps = RS_MAX_SHARDS.saturating_sub(ds);
                 pct = 100 * ps / ds;
                 ps = (ds * pct).div_ceil(100);
+                if ps == 0 && fec_pct > 0 {
+                    tracing::debug!(bytes = au.len(), block = b, "FEC block too large for parity");
+                }
             }
             if ps > 0 {
                 out.resize(block_start + (ds + ps) * blocksize, 0);
@@ -156,6 +178,7 @@ impl Packetizer {
             self.lowseq = self.lowseq.wrapping_add((ds + ps) as u16);
         }
         self.frame_index = self.frame_index.wrapping_add(1);
+        true
     }
 }
 
@@ -182,7 +205,7 @@ mod tests {
             let au = annexb_frame(len, i as u8);
             let mut pkts = Vec::new();
             let frame = p.frame_index();
-            p.packetize(&au, if i == 0 { FRAME_IDR } else { FRAME_P }, 10, i as u32 * 1500, &mut pkts);
+            assert!(p.packetize(&au, if i == 0 { FRAME_IDR } else { FRAME_P }, 10, i as u32 * 1500, &mut pkts));
             for (n, pkt) in pkts.chunks_exact(p.blocksize()).enumerate() {
                 if drop(frame, n) {
                     continue;
@@ -221,11 +244,65 @@ mod tests {
         }
     }
 
+    /// Data and parity packet counts of each FEC block, read back from the headers.
+    fn block_shape(pkts: &[u8], blocksize: usize) -> Vec<(usize, usize)> {
+        let mut blocks: Vec<(usize, usize)> = Vec::new();
+        for s in pkts.chunks_exact(blocksize) {
+            let nv = &s[RTP_LEN..HEADER_LEN];
+            let block = ((nv[11] >> 4) & 3) as usize;
+            let info = u32::from_le_bytes(nv[12..16].try_into().unwrap());
+            let ds = (info >> 22) as usize;
+            let pct = ((info >> 4) & 0xff) as usize;
+            if blocks.len() == block {
+                blocks.push((ds, (ds * pct).div_ceil(100)));
+            }
+        }
+        blocks
+    }
+
+    #[test]
+    fn frames_past_four_blocks_keep_what_parity_fits() {
+        // 4 × 240 data packets: 20 % would be 48 parity per block, 15 is what fits in 255.
+        let payload = 1024 - NV_LEN;
+        let len = 4 * 240 * payload - 8;
+        let mut p = Packetizer::new(1024, 20, 2);
+        let mut pkts = Vec::new();
+        assert!(p.packetize(&annexb_frame(len - 5, 0), FRAME_IDR, 0, 0, &mut pkts));
+        let shape = block_shape(&pkts, p.blocksize());
+        assert_eq!(shape, vec![(240, 15); 4]);
+        assert_eq!(pkts.len(), 4 * 255 * p.blocksize());
+
+        // And the client uses it: lose 8 packets of every block, get the frame back.
+        let sizes = [len - 5, 1000];
+        let got = run(&sizes, 1024, |frame, n| frame == 1 && n % 255 < 8);
+        assert_eq!(got.len(), sizes.len());
+        assert_eq!(got[0], annexb_frame(sizes[0], 0));
+    }
+
+    #[test]
+    fn largest_frame_fits_the_header_and_larger_is_refused() {
+        let mut p = Packetizer::new(1024, 20, 2);
+        let max = p.max_frame_len();
+        let mut pkts = Vec::new();
+        // `annexb_frame` adds a 5-byte start code + NAL header.
+        assert!(p.packetize(&annexb_frame(max - 5, 0), FRAME_IDR, 0, 0, &mut pkts));
+        assert_eq!(block_shape(&pkts, p.blocksize()), vec![(1023, 0); 4], "no parity, every block at the 10-bit limit");
+        let next = p.frame_index();
+        let mut more = Vec::new();
+        assert!(!p.packetize(&annexb_frame(max - 4, 0), FRAME_IDR, 0, 0, &mut more));
+        assert!(more.is_empty());
+        assert_eq!(p.frame_index(), next + 1, "a refused frame still uses its index");
+
+        let got = run(&[max - 5, 500], 1024, |_, _| false);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], annexb_frame(max - 5, 0));
+    }
+
     #[test]
     fn tiny_frame_gets_minimum_parity() {
         let mut p = Packetizer::new(1024, 20, 2);
         let mut pkts = Vec::new();
-        p.packetize(&annexb_frame(10, 0), FRAME_IDR, 0, 0, &mut pkts);
+        assert!(p.packetize(&annexb_frame(10, 0), FRAME_IDR, 0, 0, &mut pkts));
         assert_eq!(pkts.len(), 3 * 1040, "1 data + 2 parity, 1040 bytes each");
     }
 
@@ -275,14 +352,9 @@ mod tests {
                 rest = &rest[take..];
             }
 
-            let mut fec_pct = self.fec_percentage;
+            let fec_pct = self.fec_percentage;
             let max_ds = RS_MAX_SHARDS * 100 / (100 + fec_pct);
-            let mut blocks = payload.len().div_ceil(max_ds * blocksize).max(1);
-            if blocks > MAX_FEC_BLOCKS {
-                tracing::warn!(bytes = au.len(), "frame too large for FEC; sending without parity");
-                fec_pct = 0;
-                blocks = MAX_FEC_BLOCKS;
-            }
+            let blocks = payload.len().div_ceil(max_ds * blocksize).clamp(1, MAX_FEC_BLOCKS);
             let aligned = (payload.len() / blocks).div_ceil(blocksize) * blocksize;
 
             for b in 0..blocks {
@@ -369,7 +441,7 @@ mod tests {
             for (i, &len) in sizes.iter().enumerate() {
                 let au = annexb_frame(len, i as u8);
                 let (mut got, mut want) = (Vec::new(), Vec::new());
-                new.packetize(&au, FRAME_P, 7, i as u32 * 1500, &mut got);
+                assert!(new.packetize(&au, FRAME_P, 7, i as u32 * 1500, &mut got));
                 old.packetize(&au, FRAME_P, 7, i as u32 * 1500, &mut want);
                 assert!(got == want.concat(), "frame of {len} bytes, fec {pct}% min {min_parity}");
             }
