@@ -97,6 +97,14 @@ machines are sans-IO and tested end-to-end against each other, including the wro
     vendored AMF and oneVPL headers (MIT), type-checked for Windows and Linux, and not yet run
     on AMD / Intel / KMS hardware or an entitled Mac
 
+13. ✅ Browser client: the host serves an HTTPS page (47990) and streams to it over WebRTC
+    (str0m, sans-IO, on its own thread; UDP 47992). Same capture, encoders and audio source as
+    GameStream, sent as H.264 / HEVC / AV1 + stereo Opus. Input over two data channels
+    (reliable for keys and buttons, unreliable for pointer motion and controller state) maps
+    straight onto the host's `InputEvent`s. Access-code auth. The encoder follows str0m's
+    send-side bandwidth estimate (`web::rate`). Next: STUN/TURN for use outside the LAN,
+    surround audio.
+
 ### Where the time goes
 
 Measured on an M3 Pro with `scripts/bench.sh` (loopback, HEVC, noise source). These runs use
@@ -126,6 +134,12 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
 
 ## TODO
 
+- Browser bitrate: starting on a link slower than the chosen bitrate is rough (a few
+  seconds of loss and keyframe requests before the estimate catches up), because the
+  estimate starts at the user's bitrate. After a cut, the estimate recovers only as fast as
+  str0m's probes find spare capacity (about 8 s on an emulated link), since the encoder is
+  then application-limited. Only VideoToolbox retargets live; NVENC could too
+  (`nvEncReconfigureEncoder`), as could x264 through FFmpeg.
 - Extended controller input on the host: the client sends touchpad, motion and battery events
   and applies LED colours and DualSense adaptive triggers (all working with Sunshine), but
   `moonlight-host`'s virtual pads are Xbox 360 pads, so it advertises none of it. It needs a

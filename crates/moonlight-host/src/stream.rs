@@ -119,6 +119,18 @@ pub struct LiveStats {
 }
 
 impl Shared {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            stop: AtomicBool::new(false),
+            idr: AtomicBool::new(true),
+            rfi: Mutex::new(None),
+            fatal: Mutex::new(None),
+            capture_size: Mutex::new((width, height)),
+            started: Instant::now(),
+            live: Mutex::new(LiveStats::default()),
+            input_tap: Mutex::new(None),
+        }
+    }
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
@@ -133,6 +145,10 @@ pub struct StreamHandle {
 }
 
 impl StreamHandle {
+    pub fn new(shared: Arc<Shared>, threads: Vec<JoinHandle<()>>) -> Self {
+        Self { shared, threads }
+    }
+
     /// Stop all threads and wait for them (frees the UDP ports).
     pub fn stop(mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
@@ -187,16 +203,7 @@ pub fn start(host: Arc<Host>, launch: LaunchSession, params: StreamParams) -> an
     let video_sock = bind_udp(VIDEO_PORT, 4 << 20)?;
     let audio_sock = bind_udp(AUDIO_PORT, 0)?;
     let control_sock = bind_udp(CONTROL_PORT, 0)?;
-    let shared = Arc::new(Shared {
-        stop: AtomicBool::new(false),
-        idr: AtomicBool::new(true),
-        rfi: Mutex::new(None),
-        fatal: Mutex::new(None),
-        capture_size: Mutex::new((params.width, params.height)),
-        started: Instant::now(),
-        live: Mutex::new(LiveStats::default()),
-        input_tap: Mutex::new(None),
-    });
+    let shared = Arc::new(Shared::new(params.width, params.height));
     let (input_tx, input_rx) = crossbeam_channel::unbounded();
     let (feedback_tx, feedback_rx) = crossbeam_channel::unbounded();
     let mut threads = Vec::new();

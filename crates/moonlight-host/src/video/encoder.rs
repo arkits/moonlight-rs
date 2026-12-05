@@ -104,6 +104,11 @@ pub trait VideoEncoder: Send {
     fn supports_rfi(&self) -> bool {
         false
     }
+    /// Change the target bitrate mid-stream, without a keyframe. Returns `false` if
+    /// this backend can't, in which case the caller reopens the encoder.
+    fn set_bitrate(&mut self, _kbps: u32) -> bool {
+        false
+    }
 }
 
 /// Open the best encoder for this frame source: VideoToolbox directly on macOS

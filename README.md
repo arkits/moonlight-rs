@@ -7,8 +7,8 @@ A [Moonlight](https://moonlight-stream.org) game-streaming client and a
   legacy GeForce Experience, or `moonlight-host`. Video is hardware-decoded and rendered
   zero-copy.
 - **`moonlight-host` (host):** streams this machine's screen, audio and input to any Moonlight
-  client, including moonlight-qt and the mobile apps. It comes as a headless CLI and as a
-  desktop app.
+  client, including moonlight-qt and the mobile apps, and to any web browser over WebRTC. It
+  comes as a headless CLI and as a desktop app.
 
 The whole GameStream protocol is reimplemented in Rust: pairing, encrypted RTSP, ENet control,
 RTP video/audio with Reed-Solomon FEC, and input. There's no moonlight-common-c, so the client and
@@ -84,7 +84,7 @@ dependencies, but a release build has more headroom at high frame rates.
 | `moonlight-client` | Async (tokio) NvHTTP client over pinned mutual TLS, pairing driver, mDNS discovery, Wake-on-LAN, box-art cache, persistence |
 | `moonlight-stream` | Streaming engine: RTSP, ENet control, video FEC and depacketizer, Opus audio with FEC, input, VideoToolbox and FFmpeg decoders |
 | `moonlight-app` | Client desktop app (gpui) |
-| `moonlight-host` | Host library + CLI: NvHTTP and pairing, RTSP, control, capture → encode → FEC packetizer, audio, input injection, mDNS |
+| `moonlight-host` | Host library + CLI: NvHTTP and pairing, RTSP, control, capture → encode → FEC packetizer, audio, input injection, mDNS, and the WebRTC browser client |
 | `moonlight-host-app` | Host desktop app (gpui + gpuikit) |
 | `moonlight-bench` | Performance benchmarks: transport micro-benchmarks and an in-process host → client loopback stream |
 | `third_party/` | Patched gpui crates for video surfaces and HDR, plus NVENC headers. See [third_party/README.md](third_party/README.md) |
@@ -171,6 +171,41 @@ moonlight-host unpair-all                        # forget every client
 
 Clients find the host over mDNS, or you can add it by IP. When a client asks to pair, type the
 PIN it shows into the host terminal or the desktop app.
+
+### Browser client
+
+Any device with a browser can stream without installing Moonlight. Open
+`https://<host-ip>:47990`, accept the certificate warning (the page uses the host's
+self-signed GameStream certificate; HTTPS is needed for gamepad access), and enter the access
+code. The desktop app shows the address and code under **Play in a browser**, and the CLI logs
+the code at startup. The code is generated once and kept in `host.json` (`web_code`); delete
+the field to get a new one.
+
+- **Transport:** WebRTC via [str0m](https://github.com/algesten/str0m) on UDP 47992; the page
+  and signaling are on TCP 47990. Open both in the host firewall. LAN only for now: there's
+  no STUN/TURN.
+- **Video:** the same capture and encoders as GameStream, sent as H.264 (default), HEVC or AV1.
+  The page offers the codecs that both the host can encode and the browser can decode. AV1
+  falls back to SVT-AV1 on the CPU where there's no hardware encoder. The page asks the
+  browser to play frames as soon as they decode (`jitterBufferTarget = 0`).
+- **Bitrate:** the bitrate you pick is a ceiling. The host estimates the bandwidth to the
+  browser from its congestion feedback (Google congestion control over TWCC, in str0m) and
+  gives the encoder 80 % of it, so a stream that slows down (busy Wi-Fi, a long hallway)
+  drops quality instead of stalling. Cuts apply within about half a second; raises come in
+  25 % steps every 2 s. VideoToolbox changes rate mid-stream; other encoders are reopened
+  (one keyframe each), and raise at most every 10 s. To try it, set
+  `MOONLIGHT_HOST_WEB_LINK` to send through an emulated link: `8000` caps it at 8 Mbps, and
+  `0@0,12000@6,0@20` is unlimited, then 12 Mbps from 6 s, then unlimited from 20 s.
+- **Audio:** stereo Opus, 10 ms packets.
+- **Input:** keys, mouse buttons, scroll and text go over a reliable data channel; pointer
+  motion and controller state over an unreliable one, so a lost packet never delays later
+  input. The mouse is absolute over the picture until **Capture mouse** locks it for games.
+  Fullscreen in Chromium also captures Esc, Alt+Tab and similar shortcuts (Keyboard Lock).
+  Controllers use the Gamepad API's standard mapping, with rumble sent back to the browser.
+  Touch taps and drags act as the left mouse button. **Paste text** types this device's
+  clipboard on the host.
+- **One stream at a time:** starting a browser session ends a Moonlight client's stream, and
+  the reverse. Picking the app that's already running keeps it running.
 
 ### Video pipeline
 

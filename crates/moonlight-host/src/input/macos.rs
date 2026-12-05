@@ -225,6 +225,11 @@ impl Injector for MacInjector {
             }
             InputEvent::Gamepad(s) => {
                 self.pads.retain(|i, _| s.active_mask & (1 << i) != 0);
+                // An unplug message carries the gone pad's index with its bit cleared:
+                // don't re-create it.
+                if s.active_mask.checked_shr(s.index as u32).is_none_or(|m| m & 1 == 0) {
+                    return;
+                }
                 if let Some(p) = self.pad(s.index) {
                     p.update(&s);
                 }

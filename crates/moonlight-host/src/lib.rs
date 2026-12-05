@@ -12,6 +12,7 @@ pub mod rtsp;
 pub mod state;
 pub mod stream;
 pub mod video;
+pub mod web;
 
 use std::sync::Arc;
 
@@ -75,10 +76,22 @@ pub async fn serve(host: Arc<Host>) -> anyhow::Result<()> {
     let _mdns = advertise(&host.options.name, &host.uuid()).map_err(|e| tracing::warn!("mDNS advertisement failed: {e:#}")).ok();
     let rtsp = tokio::spawn(rtsp::serve(host.clone()));
     let api = tokio::spawn(http::serve(host.clone()));
+    // The browser client is optional: if its port is taken (Sunshine's web UI uses
+    // 47990 too), GameStream keeps running without it.
+    let web = tokio::spawn({
+        let host = host.clone();
+        async move {
+            if let Err(e) = web::serve(host).await {
+                tracing::warn!("browser client unavailable: {e:#}");
+            }
+            std::future::pending::<anyhow::Result<()>>().await
+        }
+    });
     tracing::info!(name = %host.options.name, "host ready");
     tokio::select! {
         r = rtsp => r??,
         r = api => r??,
+        r = web => r??,
     }
     Ok(())
 }

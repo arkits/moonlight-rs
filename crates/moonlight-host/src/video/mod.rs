@@ -38,12 +38,12 @@ use packetizer::{FRAME_IDR, FRAME_P, FRAME_RFI, Packetizer};
 /// FEC percentage per block (Sunshine's default).
 const FEC_PERCENTAGE: usize = 20;
 /// Termination code for "the host failed to start/keep the encoder".
-const ERR_ENCODER: u32 = 0x800e_9403;
+pub(crate) const ERR_ENCODER: u32 = 0x800e_9403;
 /// Leave headroom below 1 Gbps so bursts don't overrun the client's buffer.
 const PACING_BYTES_PER_MS: usize = 1_000_000_000 * 80 / 100 / 1000 / 8;
 /// Re-send the last frame this often when the screen is static (capture APIs
 /// that only deliver changes), so the client's stream never looks dead.
-const KEEPALIVE: Duration = Duration::from_millis(250);
+pub(crate) const KEEPALIVE: Duration = Duration::from_millis(250);
 
 pub fn run(sock: UdpSocket, launch: LaunchSession, params: StreamParams, opts: Options, shared: Arc<Shared>) {
     let Some(peer) = wait_for_ping(&sock, &launch.ping_payload, &shared, Duration::from_secs(20)) else {
@@ -97,7 +97,7 @@ fn spawn_ping_listener(sock: &UdpSocket, payload: [u8; 16], peer: Arc<Mutex<Sock
     })
 }
 
-fn capture_loop(opts: &Options, params: &StreamParams, shared: &Shared, tx: Sender<Frame>, rx: Receiver<Frame>) {
+pub(crate) fn capture_loop(opts: &Options, params: &StreamParams, shared: &Shared, tx: Sender<Frame>, rx: Receiver<Frame>) {
     crate::rt::set_thread_priority(crate::rt::Priority::High);
     let mut source = match capture::open(&opts.capture, opts.display.as_deref(), params.width, params.height, params.fps, params.color) {
         Ok(s) => s,
