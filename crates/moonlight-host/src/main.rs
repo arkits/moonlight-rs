@@ -3,6 +3,7 @@
 //! ```text
 //! moonlight-host [--name NAME] [--capture screen|test|noise] [--display DEV]
 //!                [--audio default|silence|tone|DEVICE] [--pin NNNN]
+//!                [--encrypt-video never|remote|always]
 //! moonlight-host pin NNNN        # enter a pairing PIN into a running host
 //! moonlight-host unpair-all      # forget every paired client
 //! ```
@@ -14,6 +15,7 @@ use moonlight_host::{Host, Options, state};
 use tracing_subscriber::EnvFilter;
 
 const USAGE: &str = "usage: moonlight-host [--name NAME] [--capture screen|test|noise] [--display DEVICE] [--audio default|silence|tone|DEVICE] [--pin NNNN]
+                      [--encrypt-video never|remote|always]
        moonlight-host pin NNNN
        moonlight-host unpair-all";
 
@@ -29,6 +31,7 @@ fn main() -> anyhow::Result<()> {
         display: None,
         audio: "default".into(),
         pin: None,
+        encrypt_video: Default::default(),
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| anyhow::anyhow!("{arg} needs a value\n{USAGE}"));
@@ -38,6 +41,9 @@ fn main() -> anyhow::Result<()> {
             "--display" => opts.display = Some(value()?),
             "--audio" => opts.audio = value()?,
             "--pin" => opts.pin = Some(value()?),
+            "--encrypt-video" => {
+                opts.encrypt_video = moonlight_host::VideoEncryption::parse(&value()?).ok_or_else(|| anyhow::anyhow!("--encrypt-video must be 'never', 'remote' or 'always'"))?
+            }
             "pin" => return send_pin(&value()?),
             "unpair-all" => {
                 let path = state::state_path();

@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod encoder;
 pub mod packetizer;
+pub mod seal;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub mod nvenc;
 #[cfg(target_os = "macos")]
@@ -50,7 +51,7 @@ pub fn run(sock: UdpSocket, launch: LaunchSession, params: StreamParams, opts: O
         let (shared, opts, params, rx2) = (shared.clone(), opts.clone(), params.clone(), rx.clone());
         std::thread::Builder::new().name("host-capture".into()).spawn(move || capture_loop(&opts, &params, &shared, tx, rx2))
     };
-    if let Err(e) = stream(&sock, &peer, &params, &shared, rx) {
+    if let Err(e) = stream(&sock, &peer, &params, &launch, &shared, rx) {
         tracing::error!("video stream failed: {e:#}");
         shared.fail(ERR_ENCODER);
     }
@@ -126,7 +127,7 @@ struct Timing {
     since: Option<Instant>,
 }
 
-fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, shared: &Shared, frames: Receiver<Frame>) -> anyhow::Result<()> {
+fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, launch: &LaunchSession, shared: &Shared, frames: Receiver<Frame>) -> anyhow::Result<()> {
     let first = loop {
         match frames.recv_timeout(Duration::from_millis(100)) {
             Ok(f) => break f,
@@ -151,6 +152,11 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
 
     let packetizer = Packetizer::new(params.packet_size, FEC_PERCENTAGE, params.min_fec_packets);
     let blocksize = packetizer.blocksize();
+    // The client shrank `packetSize` by the prefix length, so sealed packets still fit its MTU.
+    let sealer = (params.encryption & crate::rtsp::SS_ENC_VIDEO != 0).then(|| seal::VideoSealer::new(&launch.rikey, launch.video_nonce.clone()));
+    if sealer.is_some() {
+        tracing::info!("video encryption on");
+    }
     // Sending is paced, so a large frame takes a couple of milliseconds to leave. It
     // happens on its own thread: the next frame is already encoding meanwhile, which
     // is what lets the stream hold its frame rate when encode time + send time
@@ -161,7 +167,7 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
     std::thread::scope(|scope| {
         std::thread::Builder::new().name("host-video-send".into()).spawn_scoped(scope, || {
             crate::rt::set_thread_priority(crate::rt::Priority::High);
-            send_loop(sock, peer, blocksize, send_rx, spare_tx, &send_nanos);
+            send_loop(sock, peer, blocksize, sealer, send_rx, spare_tx, &send_nanos);
         })?;
         // Dropping `send_tx` when this returns ends the send thread.
         encode_loop(encoder, packetizer, shared, frames, first, (cw, ch), send_tx, spare_rx, &send_nanos)
@@ -169,8 +175,10 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, sha
 }
 
 /// Send each frame's packets, at most `PACING_BYTES_PER_MS` per millisecond.
-fn send_loop(sock: &UdpSocket, peer: &Mutex<SocketAddr>, blocksize: usize, frames: Receiver<Vec<u8>>, spare: Sender<Vec<u8>>, nanos: &AtomicU64) {
-    let packets_per_ms = (PACING_BYTES_PER_MS / blocksize).max(1);
+fn send_loop(sock: &UdpSocket, peer: &Mutex<SocketAddr>, blocksize: usize, mut sealer: Option<seal::VideoSealer>, frames: Receiver<Vec<u8>>, spare: Sender<Vec<u8>>, nanos: &AtomicU64) {
+    let wire_len = blocksize + if sealer.is_some() { seal::PREFIX_LEN } else { 0 };
+    let packets_per_ms = (PACING_BYTES_PER_MS / wire_len).max(1);
+    let mut sealed = Vec::with_capacity(wire_len);
     for packets in frames {
         let started = Instant::now();
         let to = *peer.lock().unwrap();
@@ -178,6 +186,13 @@ fn send_loop(sock: &UdpSocket, peer: &Mutex<SocketAddr>, blocksize: usize, frame
             if i > 0 && i % 32 == 0 {
                 crate::rt::sleep_until(started + Duration::from_micros((i * 1000 / packets_per_ms) as u64));
             }
+            let p = match &mut sealer {
+                Some(s) => {
+                    s.seal(p, &mut sealed);
+                    &sealed[..]
+                }
+                None => p,
+            };
             if let Err(e) = sock.send_to(p, to) {
                 tracing::debug!("video send: {e}");
             }

@@ -23,7 +23,7 @@ pub type Report = BTreeMap<String, f64>;
 const USAGE: &str = "usage: moonlight-bench micro [--label NAME] [--quick]
        moonlight-bench e2e [--label NAME] [--width W] [--height H] [--fps N] [--bitrate KBPS]
                            [--codec h264|hevc|av1] [--secs N] [--loss PERCENT]
-                           [--decoder null|hw] [--capture noise|test]
+                           [--decoder null|hw] [--capture noise|test] [--encrypt]
        moonlight-bench compare BASE NEW      (names as saved, e.g. micro-base)";
 
 fn main() -> anyhow::Result<()> {

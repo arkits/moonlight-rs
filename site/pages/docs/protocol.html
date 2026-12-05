@@ -60,8 +60,6 @@
 
 <h2>Known gaps</h2>
 <ul>
-  <li>Host video encryption (<code>SS_ENC_VIDEO</code>): the host advertises control and audio encryption only, so video
-    is sent in the clear even to clients that ask for it.</li>
   <li>Touch and pen events, controller motion sensors, touchpad, battery state, DualSense LEDs and adaptive triggers
     are in the protocol but not implemented on either side.</li>
   <li>Frames beyond four FEC blocks (about 1.2 MB at 20&nbsp;% parity) are sent without parity, and a block over 1023
