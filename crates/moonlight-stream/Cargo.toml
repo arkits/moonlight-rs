@@ -27,6 +27,9 @@ ffmpeg-sys-next = { workspace = true, optional = true }
 # FFmpeg decoder (hardware where available). Required on Windows/Linux; optional on macOS.
 ffmpeg = ["dep:ffmpeg-sys-next"]
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # FFmpeg is the only decoder on Windows/Linux.
 ffmpeg-sys-next.workspace = true

@@ -22,6 +22,7 @@ pub const AUDIO_PORT: u16 = 48000;
 
 const ENCRYPTED_BIT: u32 = 0x8000_0000;
 pub const SS_ENC_CONTROL_V2: u32 = 0x01;
+pub const SS_ENC_VIDEO: u32 = 0x02;
 pub const SS_ENC_AUDIO: u32 = 0x04;
 
 /// Opus layouts advertised in DESCRIBE, in Sunshine's order:
@@ -44,7 +45,7 @@ pub async fn serve(host: Arc<Host>) -> anyhow::Result<()> {
         let Ok((stream, peer)) = listener.accept().await else { continue };
         let host = host.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_connection(host, stream).await {
+            if let Err(e) = handle_connection(host, stream, peer.ip()).await {
                 tracing::debug!(%peer, "RTSP: {e}");
             }
         });
@@ -110,7 +111,7 @@ async fn read_message(stream: &mut TcpStream, cipher: Option<&StreamCipher>) -> 
     }
 }
 
-async fn handle_connection(host: Arc<Host>, mut stream: TcpStream) -> anyhow::Result<()> {
+async fn handle_connection(host: Arc<Host>, mut stream: TcpStream, peer: std::net::IpAddr) -> anyhow::Result<()> {
     stream.set_nodelay(true)?;
     let launch = host.launch.lock().unwrap().clone();
     let cipher = launch.as_ref().filter(|l| l.encrypted_rtsp).map(|l| StreamCipher::new(l.rikey));
@@ -120,7 +121,7 @@ async fn handle_connection(host: Arc<Host>, mut stream: TcpStream) -> anyhow::Re
 
     let (status, headers, payload) = match launch {
         None => (454, vec![], String::new()),
-        Some(launch) => respond_to(&host, &launch, &req),
+        Some(launch) => respond_to(&host, &launch, &req, peer),
     };
 
     let mut msg = format!("RTSP/1.0 {status} {}\r\nCSeq: {}\r\n", if status == 200 { "OK" } else { "Error" }, req.cseq);
@@ -153,10 +154,10 @@ async fn handle_connection(host: Arc<Host>, mut stream: TcpStream) -> anyhow::Re
     Ok(())
 }
 
-fn respond_to(host: &Arc<Host>, launch: &LaunchSession, req: &Request) -> (u16, Vec<(&'static str, String)>, String) {
+fn respond_to(host: &Arc<Host>, launch: &LaunchSession, req: &Request, peer: std::net::IpAddr) -> (u16, Vec<(&'static str, String)>, String) {
     match req.method.as_str() {
         "OPTIONS" => (200, vec![], String::new()),
-        "DESCRIBE" => (200, vec![], describe(host)),
+        "DESCRIBE" => (200, vec![], describe(host, host.options.encrypt_video.wanted_for(peer))),
         "SETUP" => {
             let kind = req.target.split('=').nth(1).and_then(|t| t.split('/').next()).unwrap_or_default();
             let port = match kind {
@@ -203,13 +204,14 @@ fn respond_to(host: &Arc<Host>, launch: &LaunchSession, req: &Request) -> (u16, 
 }
 
 /// Host capabilities, in the attribute format clients `strstr()` for.
-fn describe(host: &Host) -> String {
+fn describe(host: &Host, encrypt_video: bool) -> String {
     use moonlight_common::stream_config::ServerCodecModeSupport as S;
     let scm = S::from_bits_retain(host.codec_support);
     let mut sdp = String::new();
     sdp.push_str("a=x-ss-general.featureFlags:0\r\n");
-    sdp.push_str(&format!("a=x-ss-general.encryptionSupported:{}\r\n", SS_ENC_CONTROL_V2 | SS_ENC_AUDIO));
-    sdp.push_str(&format!("a=x-ss-general.encryptionRequested:{}\r\n", SS_ENC_CONTROL_V2));
+    sdp.push_str(&format!("a=x-ss-general.encryptionSupported:{}\r\n", SS_ENC_CONTROL_V2 | SS_ENC_VIDEO | SS_ENC_AUDIO));
+    let requested = if encrypt_video { SS_ENC_CONTROL_V2 | SS_ENC_VIDEO } else { SS_ENC_CONTROL_V2 };
+    sdp.push_str(&format!("a=x-ss-general.encryptionRequested:{requested}\r\n"));
     if host.rfi {
         sdp.push_str("a=x-nv-video[0].refPicInvalidation:1\r\n");
     }

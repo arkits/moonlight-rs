@@ -60,6 +60,8 @@ pub struct Settings {
     pub log_stats: bool,
     /// macOS: pause AWDL (AirDrop/Continuity Wi-Fi) while streaming. Needs an admin prompt.
     pub pause_awdl: bool,
+    /// Client app icon (Dock / window icon), by id: see `moonlight-app`'s `icon::ICONS`.
+    pub app_icon: String,
 }
 
 impl Default for Settings {
@@ -82,6 +84,7 @@ impl Default for Settings {
             frame_pacing: true,
             log_stats: false,
             pause_awdl: false,
+            app_icon: "tide".into(),
         }
     }
 }

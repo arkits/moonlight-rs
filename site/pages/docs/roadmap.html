@@ -18,18 +18,20 @@
     direct NVENC with RFI; HDR10 end to end; CI</li>
   <li>Benchmarks and the transport work they drove: vectorised Reed-Solomon (NEON, AVX2, SSSE3), a single-buffer
     packetizer, a vectorised start-code scan, video sends on their own thread, and the VideoToolbox low-latency fallback</li>
+  <li>Host video encryption (<code>SS_ENC_VIDEO</code>): AES-GCM per packet, requested from clients outside the
+    local network by default</li>
+  <li>Frames beyond four FEC blocks keep as much parity as Reed-Solomon can still cover, and frames too large
+    for the header are dropped instead of sent corrupt</li>
+  <li>Batched UDP I/O on Linux: UDP GSO (or <code>sendmmsg</code>) for host video and <code>recvmmsg</code> on clients</li>
   <li>Rumble from the virtual uinput pads on Linux: games' force-feedback effects are sent back to the client</li>
 </ol>
 
 <h2>Next</h2>
 <ul>
-  <li>Host video encryption (<code>SS_ENC_VIDEO</code>)</li>
   <li>Touch and pen, controller motion sensors, touchpad, battery state, DualSense LEDs and adaptive triggers</li>
-  <li>Batched UDP I/O on Linux: <code>sendmmsg</code> / UDP GSO on the host and <code>recvmmsg</code> on clients</li>
   <li>Reference frame invalidation for AMF, QSV and x264</li>
   <li>Linux zero-copy capture (KMS or PipeWire DMA-BUF) and VAAPI encoding</li>
   <li>Rumble from the macOS virtual pad (it would have to present as a controller games recognise)</li>
-  <li>Parity for frames beyond four FEC blocks</li>
 </ul>
 
 <h2>Needs verification on real hardware</h2>

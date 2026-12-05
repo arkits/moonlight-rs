@@ -48,6 +48,9 @@
   <li>Submitting frames to VideoToolbox without waiting for each one doesn't help; the encoder doesn't overlap them.</li>
   <li>Only the host's capture, encode, send and audio threads run at raised priority. On a saturated machine every
     latency p99 quantises to the 10 ms scheduler quantum.</li>
-  <li>One syscall per packet is now the largest CPU cost in the transport. Batched UDP I/O (<code>sendmmsg</code>, UDP GSO,
-    <code>recvmmsg</code>) on Linux is on the roadmap.</li>
+  <li>One syscall per packet is the largest CPU cost left in the transport. On Linux the host sends each run of 32
+    packets with one UDP GSO <code>sendmsg</code> (falling back to <code>sendmmsg</code>), and the client reads with
+    <code>recvmmsg</code>. On loopback that takes sends from 0.48 to 0.11&nbsp;µs a packet and receives from 0.17 to
+    0.11&nbsp;µs (<code>moonlight-bench micro</code>, <code>udp/</code>). macOS and Windows still make one syscall per
+    packet.</li>
 </ul>
