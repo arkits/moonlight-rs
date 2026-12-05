@@ -294,7 +294,15 @@ impl AmfEncoder {
             Some(_) => first.size(),
             None => (cfg.width, cfg.height),
         };
-        Self::open_on(cfg, device.filter(|_| gpu_format.is_some()), gpu_format.unwrap_or(AMF_SURFACE_NV12), width, height)
+        match gpu_format {
+            Some(format) => Self::open_on(cfg, device, format, width, height).or_else(|e| {
+                // The capture's device isn't an AMD adapter (hybrid graphics): run on a
+                // device of AMF's own and copy frames through host memory.
+                tracing::debug!("AMF on the capture's device: {e:#}; trying host-memory input");
+                Self::open_on(cfg, None, AMF_SURFACE_NV12, cfg.width, cfg.height)
+            }),
+            None => Self::open_on(cfg, None, AMF_SURFACE_NV12, width, height),
+        }
     }
 
     fn open_on(cfg: EncoderConfig, device: Option<*mut c_void>, format: AMF_SURFACE_FORMAT, width: u32, height: u32) -> anyhow::Result<Self> {

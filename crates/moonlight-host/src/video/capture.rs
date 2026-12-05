@@ -504,6 +504,10 @@ pub struct KmsCapture {
     out: *mut ff::AVFrame,
     /// Pulled at open, handed out first.
     first: Option<AvFrame>,
+    card: String,
+    filters: String,
+    fps: u32,
+    reopened: Option<std::time::Instant>,
 }
 
 #[cfg(target_os = "linux")]
@@ -519,27 +523,48 @@ impl KmsCapture {
             .map(str::to_string)
             .or_else(|| std::env::var("MOONLIGHT_HOST_KMS_DEVICE").ok())
             .unwrap_or_else(|| "/dev/dri/card0".into());
+        let filters = format!("hwmap=derive_device=vaapi,scale_vaapi=w={width}:h={height}:format=nv12:{}", vaapi_color(color));
+        let me = Self::open_card(card, filters, fps)?;
+        tracing::info!(card = me.card, size = ?me.input.size, out = ?me.first.as_ref().map(|f| f.size()), "KMS screen capture open (zero-copy)");
+        Ok(me)
+    }
+
+    fn open_card(card: String, filters: String, fps: u32) -> anyhow::Result<Self> {
         let mut input = ScreenCapture::open_device("kmsgrab", "-", &[("device", card.clone())], fps)?;
         // The first frame carries the DRM frames context the graph is built on.
         let Some(Frame::Av(first)) = input.next_frame()? else { anyhow::bail!("kmsgrab gave no frame") };
-        let filters = format!("hwmap=derive_device=vaapi,scale_vaapi=w={width}:h={height}:format=nv12:{}", vaapi_color(color));
-        let mut me = unsafe { Self::graph(input, &first, fps, &filters)? };
+        let (graph, src, sink) = unsafe { Self::graph(&first, fps, &filters)? };
+        let mut me = Self { input, graph, src, sink, out: unsafe { ff::av_frame_alloc() }, first: None, card, filters, fps, reopened: None };
         let f = me.filter(&first)?;
-        tracing::info!(card, size = ?me.input.size, out = ?f.size(), format = ?f.format(), "KMS screen capture open (zero-copy)");
         me.first = Some(f);
         Ok(me)
     }
 
-    unsafe fn graph(input: ScreenCapture, first: &AvFrame, fps: u32, filters: &str) -> anyhow::Result<Self> {
+    /// The scanout framebuffer changed (mode switch, a game flipping a new format):
+    /// kmsgrab and the graph are both tied to the old one, so start over. At most
+    /// once a second, so a capture that keeps failing still ends.
+    fn reopen(&mut self, why: anyhow::Error) -> anyhow::Result<()> {
+        if self.reopened.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1)) {
+            return Err(why);
+        }
+        tracing::warn!("KMS capture: {why:#}; reopening");
+        let mut fresh = Self::open_card(self.card.clone(), self.filters.clone(), self.fps).map_err(|e| e.context(format!("reopening after: {why:#}")))?;
+        fresh.reopened = Some(std::time::Instant::now());
+        tracing::info!(size = ?fresh.input.size, "KMS capture reopened");
+        *self = fresh;
+        Ok(())
+    }
+
+    unsafe fn graph(first: &AvFrame, fps: u32, filters: &str) -> anyhow::Result<(*mut ff::AVFilterGraph, *mut ff::AVFilterContext, *mut ff::AVFilterContext)> {
         unsafe {
             let mut graph = ff::avfilter_graph_alloc();
             let f = &*first.as_ptr();
             let args = CString::new(format!("video_size={}x{}:pix_fmt={}:time_base=1/{}:pixel_aspect=1/1", f.width, f.height, f.format, fps.max(1))).unwrap();
             let mut src = ptr::null_mut();
             let mut sink = ptr::null_mut();
-            let fail = |graph: &mut *mut ff::AVFilterGraph, msg: String| -> anyhow::Result<Self> {
+            let fail = |graph: &mut *mut ff::AVFilterGraph, msg: String| {
                 ff::avfilter_graph_free(graph);
-                anyhow::bail!(msg)
+                Err(anyhow::anyhow!(msg))
             };
             if ff::avfilter_graph_create_filter(&mut src, ff::avfilter_get_by_name(c"buffer".as_ptr()), c"in".as_ptr(), args.as_ptr(), ptr::null_mut(), graph) < 0 {
                 return fail(&mut graph, "buffer source".into());
@@ -572,7 +597,7 @@ impl KmsCapture {
             if r < 0 {
                 return fail(&mut graph, format!("{filters}: {} (no VAAPI on this GPU?)", super::encoder::err_str(r)));
             }
-            Ok(Self { input, graph, src, sink, out: ff::av_frame_alloc(), first: None })
+            Ok((graph, src, sink))
         }
     }
 
@@ -591,6 +616,11 @@ impl KmsCapture {
             Ok(out)
         }
     }
+
+    fn next(&mut self) -> anyhow::Result<Option<AvFrame>> {
+        let Some(Frame::Av(raw)) = self.input.next_frame()? else { return Ok(None) };
+        self.filter(&raw).map(Some)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -599,8 +629,13 @@ impl Capture for KmsCapture {
         if let Some(f) = self.first.take() {
             return Ok(Some(Frame::Av(f)));
         }
-        let Some(Frame::Av(raw)) = self.input.next_frame()? else { return Ok(None) };
-        Ok(Some(Frame::Av(self.filter(&raw)?)))
+        match self.next() {
+            Ok(f) => Ok(f.map(Frame::Av)),
+            Err(e) => {
+                self.reopen(e)?;
+                Ok(self.first.take().map(Frame::Av))
+            }
+        }
     }
     /// The screen's size (what absolute mouse positions map onto).
     fn size(&self) -> (u32, u32) {

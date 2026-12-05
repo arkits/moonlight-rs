@@ -159,10 +159,7 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
   GPU generation honours the LTR controls; they fall back to keyframes when the encoder
   refuses them), KMS → VAAPI capture, and the macOS Xbox pad (needs the entitlement).
 - PipeWire capture without a patched FFmpeg: a portal + libpipewire DMA-BUF source of our own.
-  KMS capture doesn't include the hardware cursor, and its filter graph is fixed to the first
-  framebuffer (a mode or format change ends the stream instead of rebuilding it).
-- AMF opens on the capture's D3D11 device only; on a hybrid machine where that device isn't
-  the AMD adapter it falls through to Quick Sync / FFmpeg rather than retrying on its own device.
+  KMS capture doesn't include the hardware cursor.
 - Quick Sync takes system-memory frames, so on Windows it doesn't share the D3D11 capture
   surfaces the way NVENC and AMF do; HDR (P010) and AV1 still go through FFmpeg's QSV.
 - X11 text input: the first off-layout Latin-1 character (e.g. é) is occasionally reported as
