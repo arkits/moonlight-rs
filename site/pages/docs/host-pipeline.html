@@ -38,7 +38,7 @@
   <tbody>
     <tr><td>macOS</td><td>CoreGraphics (grant Accessibility)</td><td>Virtual HID gamepad; needs Apple's <code>com.apple.developer.hid.virtual.device</code> entitlement. Unsigned builds ignore gamepads and log a warning.</td></tr>
     <tr><td>Windows</td><td><code>SendInput</code></td><td>Virtual Xbox 360 pads through ViGEmBus, with rumble sent back to the client</td></tr>
-    <tr><td>Linux</td><td>XTest on X11</td><td>Virtual Xbox 360 pads through uinput (needs write access to <code>/dev/uinput</code>)</td></tr>
+    <tr><td>Linux</td><td>XTest on X11</td><td>Virtual Xbox 360 pads through uinput (needs read and write access to <code>/dev/uinput</code>), with rumble sent back to the client</td></tr>
   </tbody>
 </table>
 <p>On X11, characters missing from the keyboard layout are typed through temporarily remapped keycodes.</p>

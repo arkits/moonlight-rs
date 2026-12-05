@@ -109,7 +109,7 @@ impl InputEvent {
 }
 
 /// Host → client messages produced by input backends.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feedback {
     /// Gamepad rumble: motor strengths 0..=65535.
@@ -129,14 +129,12 @@ impl Injector for NullInjector {
 }
 
 fn platform_injector(feedback: crossbeam_channel::Sender<Feedback>) -> Box<dyn Injector> {
-    #[cfg(target_os = "linux")]
-    let _ = feedback;
     #[cfg(target_os = "macos")]
     return Box::new(macos::MacInjector::new(feedback));
     #[cfg(target_os = "windows")]
     return Box::new(windows::WinInjector::new(feedback));
     #[cfg(target_os = "linux")]
-    return match linux::LinuxInjector::new() {
+    return match linux::LinuxInjector::new(feedback) {
         Ok(i) => Box::new(i),
         Err(e) => {
             tracing::warn!("input injection unavailable: {e:#}");

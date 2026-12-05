@@ -205,8 +205,8 @@ repaired with keyframes.
 - **Keyboard and mouse:** CoreGraphics on macOS (grant Accessibility), `SendInput` on Windows,
   XTest on X11. On X11, characters missing from the keyboard layout are typed through
   temporarily remapped keycodes.
-- **Gamepads:** virtual Xbox 360 pads through uinput on Linux, and through ViGEmBus on Windows
-  (with rumble sent back to the client). On macOS a virtual HID gamepad needs Apple's
+- **Gamepads:** virtual Xbox 360 pads through uinput on Linux and through ViGEmBus on Windows,
+  both with rumble sent back to the client. On macOS a virtual HID gamepad needs Apple's
   `com.apple.developer.hid.virtual.device` entitlement; unsigned builds ignore gamepads and
   log a warning.
 
