@@ -137,6 +137,7 @@ entry, and starts the app hidden.
 moonlight-host                                   # stream this machine's screen
 moonlight-host --capture test --audio tone       # test pattern + 440 Hz tone
 moonlight-host --pin 1234                        # fixed PIN for unattended pairing
+moonlight-host --encrypt-video always            # encrypt video on the LAN too (default: remote clients only)
 moonlight-host pin 1234                          # enter a PIN into a running host
 moonlight-host unpair-all                        # forget every client
 ```
@@ -165,7 +166,8 @@ PIN it shows into the host terminal or the desktop app.
   advertised.
 - Streams use Sunshine's wire format: 20 % Reed-Solomon FEC in up to four blocks per frame,
   paced UDP sends, Opus CBR with 4+2 audio FEC on a steady 5 ms clock, AES-GCM control,
-  encrypted RTSP, and AES-CBC audio when the client asks for it.
+  encrypted RTSP, AES-CBC audio when the client asks for it, and AES-GCM video for clients
+  outside the local network (`--encrypt-video`).
 - **Loss recovery:** VideoToolbox (long-term references) and direct NVENC
   (`NvEncInvalidateRefFrames`) support reference frame invalidation. When a client reports lost
   frames, the next frame predicts from a reference the client is known to have. The other

@@ -29,6 +29,7 @@
     <tr><td><code>--audio default|silence|tone|NAME</code></td><td><code>default</code> is the system mix on Windows (WASAPI loopback) and silence elsewhere. <code>NAME</code> picks any input device whose name contains it (BlackHole, a PulseAudio monitor, …).</td></tr>
     <tr><td><code>--name NAME</code></td><td>Name shown to clients (defaults to the hostname)</td></tr>
     <tr><td><code>--pin PIN</code></td><td>Accept pairing with this fixed PIN</td></tr>
+    <tr><td><code>--encrypt-video never|remote|always</code></td><td>When to ask clients to encrypt video (AES-GCM per packet). <code>remote</code>, the default, asks only clients outside private, link-local and loopback ranges. Control and audio are encrypted regardless.</td></tr>
   </tbody>
 </table>
 
