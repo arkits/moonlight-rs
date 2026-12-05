@@ -1,5 +1,7 @@
 //! Generate NVENC bindings (Windows / Linux) from the vendored, MIT-licensed
-//! `third_party/nv-codec-headers/nvEncodeAPI.h`, and libx264 bindings from the
+//! `third_party/nv-codec-headers/nvEncodeAPI.h`, AMF bindings (Windows) from
+//! `third_party/amf`, oneVPL / Quick Sync bindings (Windows / Linux) from
+//! `third_party/vpl`, and libx264 bindings from the
 //! system's `x264.h` where `pkg-config` finds one (sets `cfg(has_x264)`). Uses
 //! libclang, which the FFmpeg bindings already need.
 
@@ -25,6 +27,57 @@ fn main() {
         .expect("NVENC bindings");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("nvenc.rs");
     bindings.write_to_file(out).expect("write NVENC bindings");
+    if os == "windows" {
+        amf();
+    }
+    vpl();
+}
+
+fn third_party(dir: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party").join(dir);
+    println!("cargo:rerun-if-changed={}", path.display());
+    path
+}
+
+/// AMD AMF (the runtime ships with the AMD driver as `amfrt64.dll`), for the direct
+/// AMF encoder with long-term-reference loss recovery. C interfaces (vtables).
+fn amf() {
+    let dir = third_party("amf");
+    let bindings = bindgen::Builder::default()
+        .header_contents(
+            "amf_wrapper.h",
+            "#include \"core/Factory.h\"\n#include \"core/Buffer.h\"\n#include \"components/VideoEncoderVCE.h\"\n#include \"components/VideoEncoderHEVC.h\"\n#include \"components/VideoEncoderAV1.h\"\n",
+        )
+        .clang_arg(format!("-I{}", dir.display()))
+        .allowlist_type("AMF.*|amf_.*|AMF_.*")
+        .allowlist_var("AMF_.*")
+        .prepend_enum_name(false)
+        .derive_default(false)
+        .layout_tests(false)
+        .generate_comments(false)
+        .generate()
+        .expect("AMF bindings");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("amf.rs");
+    bindings.write_to_file(out).expect("write AMF bindings");
+}
+
+/// Intel oneVPL (Quick Sync), for the direct QSV encoder with long-term-reference
+/// loss recovery. The library is loaded at run time (`libvpl` or the GPU runtime).
+fn vpl() {
+    let dir = third_party("vpl");
+    let bindings = bindgen::Builder::default()
+        .header_contents("vpl_wrapper.h", "#include \"vpl/mfxstructures.h\"\n#include \"vpl/mfxsession.h\"\n#include \"vpl/mfxvideo.h\"\n")
+        .clang_arg(format!("-I{}", dir.display()))
+        .allowlist_type("mfx.*|_mfx.*|MFX.*")
+        .allowlist_var("MFX_.*")
+        .prepend_enum_name(false)
+        .derive_default(false)
+        .layout_tests(false)
+        .generate_comments(false)
+        .generate()
+        .expect("oneVPL bindings");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("vpl.rs");
+    bindings.write_to_file(out).expect("write oneVPL bindings");
 }
 
 /// libx264, for the direct H.264 encoder with reference invalidation. Optional:

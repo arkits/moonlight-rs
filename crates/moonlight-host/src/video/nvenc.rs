@@ -58,36 +58,7 @@ const PROFILE_AV1_MAIN: GUID = guid(0x5f2a39f5, 0xf14e, 0x4f95, [0x9a, 0x9e, 0xb
 
 // ---------------------------------------------------------------- dynamic loading
 
-#[cfg(target_os = "windows")]
-mod dl {
-    use std::ffi::{CString, c_void};
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryA(name: *const i8) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, name: *const i8) -> *mut c_void;
-    }
-    pub fn open(name: &str) -> *mut c_void {
-        let c = CString::new(name).unwrap();
-        unsafe { LoadLibraryA(c.as_ptr()) }
-    }
-    pub fn sym(lib: *mut c_void, name: &str) -> *mut c_void {
-        let c = CString::new(name).unwrap();
-        unsafe { GetProcAddress(lib, c.as_ptr()) }
-    }
-}
-
-#[cfg(target_os = "linux")]
-mod dl {
-    use std::ffi::{CString, c_void};
-    pub fn open(name: &str) -> *mut c_void {
-        let c = CString::new(name).unwrap();
-        unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW) }
-    }
-    pub fn sym(lib: *mut c_void, name: &str) -> *mut c_void {
-        let c = CString::new(name).unwrap();
-        unsafe { libc::dlsym(lib, c.as_ptr()) }
-    }
-}
+use super::dl;
 
 fn load_api() -> anyhow::Result<NV_ENCODE_API_FUNCTION_LIST> {
     let lib = dl::open(if cfg!(windows) { "nvEncodeAPI64.dll" } else { "libnvidia-encode.so.1" });
@@ -166,7 +137,7 @@ struct D3d11DeviceContext {
     device: *mut c_void,
 }
 
-fn d3d11_device_of(frame: &AvFrame) -> Option<*mut c_void> {
+pub(crate) fn d3d11_device_of(frame: &AvFrame) -> Option<*mut c_void> {
     unsafe {
         let f = &*frame.as_ptr();
         if f.format != ff::AVPixelFormat::AV_PIX_FMT_D3D11 as c_int || f.hw_frames_ctx.is_null() {
@@ -193,7 +164,7 @@ pub struct NvEncoder {
     registered: HashMap<(usize, u32), NV_ENC_REGISTERED_PTR>,
     /// System-memory input (Linux / CPU frames) and its scaler.
     input: Option<NV_ENC_INPUT_PTR>,
-    sws: *mut ff::SwsContext,
+    nv12: super::nv12::Nv12Writer,
     rfi: bool,
     name: String,
 }
@@ -241,7 +212,7 @@ impl NvEncoder {
             bitstream: ptr::null_mut(),
             registered: HashMap::new(),
             input: None,
-            sws: ptr::null_mut(),
+            nv12: super::nv12::Nv12Writer::new(cfg.color),
             rfi: false,
             name: String::new(),
         };
@@ -433,18 +404,15 @@ impl NvEncoder {
         lock.version = LOCK_INPUT_VER;
         lock.inputBuffer = input;
         check(call!(self.api, nvEncLockInputBuffer(self.enc, &mut lock)), "nvEncLockInputBuffer")?;
-        unsafe {
-            let src = &*frame.as_ptr();
-            let (w, h) = (self.width as c_int, self.height as c_int);
-            self.sws = ff::sws_getCachedContext(self.sws, src.width, src.height, frame.format(), w, h, ff::AVPixelFormat::AV_PIX_FMT_NV12, 2, ptr::null_mut(), ptr::null_mut(), ptr::null());
-            let pitch = lock.pitch as c_int;
+        // Any frame, GPU surfaces (VAAPI from KMS capture) included: down, scale, NV12.
+        let written = unsafe {
             let y = lock.bufferDataPtr as *mut u8;
-            let uv = y.add(lock.pitch as usize * self.height as usize);
-            let dst = [y, uv, ptr::null_mut(), ptr::null_mut()];
-            let stride = [pitch, pitch, 0, 0];
-            ff::sws_scale(self.sws, src.data.as_ptr() as *const *const u8, src.linesize.as_ptr(), 0, src.height, dst.as_ptr(), stride.as_ptr());
-        }
+            let pitch = lock.pitch as usize;
+            let uv = y.add(pitch * self.height as usize);
+            self.nv12.write(frame, self.width, self.height, y, pitch, uv, pitch)
+        };
         check(call!(self.api, nvEncUnlockInputBuffer(self.enc, input)), "nvEncUnlockInputBuffer")?;
+        written?;
         Ok(input)
     }
 }
@@ -524,9 +492,6 @@ impl Drop for NvEncoder {
                 let _ = (self.api.nvEncDestroyBitstreamBuffer.unwrap())(self.enc, self.bitstream);
             }
             let _ = (self.api.nvEncDestroyEncoder.unwrap())(self.enc);
-            if !self.sws.is_null() {
-                ff::sws_freeContext(self.sws);
-            }
             if let Device::Cuda { ctx, lib } = self.device {
                 let destroy = dl::sym(lib, "cuCtxDestroy_v2");
                 if !destroy.is_null() {

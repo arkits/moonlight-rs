@@ -4,7 +4,7 @@
 //! |---|---|
 //! | Windows | DXGI desktop duplication (`ddagrab`), scaled + converted to NV12 on the GPU (`scale_d3d11`); `gdigrab` fallback |
 //! | macOS | ScreenCaptureKit → IOSurface NV12 at the stream size (see `sck`); AVFoundation fallback |
-//! | Linux | `x11grab` |
+//! | Linux | `x11grab`; KMS (`kmsgrab`, zero-copy to VAAPI) with `--capture kms` or on Wayland; PipeWire where FFmpeg has `pipewiregrab` |
 //!
 //! Frames are reference-counted, so the capture thread can hand them to the
 //! encoder thread without copying pixels.
@@ -282,6 +282,11 @@ fn platform_device(display: Option<&str>) -> (&'static str, String, Vec<(&'stati
 impl ScreenCapture {
     pub fn open(display: Option<&str>, fps: u32) -> anyhow::Result<Self> {
         let (format, device, extra) = platform_device(display);
+        Self::open_device(format, &device, &extra, fps)
+    }
+
+    /// Open libavdevice input `format` on `device` with extra options.
+    pub fn open_device(format: &str, device: &str, extra: &[(&str, String)], fps: u32) -> anyhow::Result<Self> {
         unsafe {
             ff::avdevice_register_all();
             let cfmt = CString::new(format).unwrap();
@@ -295,15 +300,21 @@ impl ScreenCapture {
                 ff::av_dict_set(&mut opts, k.as_ptr(), v.as_ptr(), 0);
             };
             set("framerate", &fps.to_string());
-            for (k, v) in &extra {
+            for (k, v) in extra {
                 set(k, v);
             }
             let mut fmt_ctx = ff::avformat_alloc_context();
-            let cdev = CString::new(device.clone()).unwrap();
+            let cdev = CString::new(device).unwrap();
             let r = ff::avformat_open_input(&mut fmt_ctx, cdev.as_ptr(), input as _, &mut opts);
             ff::av_dict_free(&mut opts);
             if r < 0 {
-                anyhow::bail!("opening {format} '{device}' failed ({r}); on macOS grant Screen Recording permission");
+                let hint = match format {
+                    "avfoundation" => "; grant Screen Recording permission",
+                    // EPERM / EACCES (the same numbers everywhere).
+                    "kmsgrab" if r == ff::AVERROR(1) || r == ff::AVERROR(13) => "; KMS capture needs CAP_SYS_ADMIN (sudo setcap cap_sys_admin+ep on the binary)",
+                    _ => "",
+                };
+                anyhow::bail!("opening {format} '{device}' failed ({}){hint}", super::encoder::err_str(r));
             }
             if ff::avformat_find_stream_info(fmt_ctx, ptr::null_mut()) < 0 {
                 ff::avformat_close_input(&mut fmt_ctx);
@@ -422,11 +433,192 @@ pub fn open(kind: &str, display: Option<&str>, width: u32, height: u32, fps: u32
         }
         tracing::warn!("desktop duplication unavailable; falling back to gdigrab (slow)");
     }
+    #[cfg(target_os = "linux")]
+    {
+        // X11 sessions use x11grab (it draws the cursor) unless KMS is asked for; Wayland
+        // has no x11grab for the whole desktop, so try PipeWire and KMS there.
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_none();
+        if kind == "screen" && wayland {
+            if let Some(c) = pipewire(width, height, fps, color) {
+                return Ok(c);
+            }
+        }
+        if kind == "kms" || (kind == "screen" && wayland) {
+            match KmsCapture::open(display, width, height, fps, color) {
+                Ok(c) => return Ok(Box::new(c)),
+                Err(e) => tracing::warn!("KMS capture unavailable: {e:#}; falling back to x11grab"),
+            }
+        }
+    }
+    if kind == "kms" && !cfg!(target_os = "linux") {
+        tracing::warn!("--capture kms is Linux only; capturing the screen the usual way");
+    }
     let _ = (width, height, color);
     Ok(Box::new(ScreenCapture::open(display, fps)?))
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+/// `scale_vaapi` options for the client's colour setup.
+#[cfg(target_os = "linux")]
+fn vaapi_color(color: super::encoder::Colorimetry) -> String {
+    let matrix = match color.space {
+        1 => "bt709",
+        2 => "bt2020nc",
+        _ => "smpte170m",
+    };
+    format!("out_color_matrix={matrix}:out_range={}", if color.full_range { "pc" } else { "tv" })
+}
+
+/// PipeWire screen capture through `pipewiregrab`, which only some FFmpeg builds
+/// have (it went to ffmpeg-devel in 2024 but isn't in mainline). It asks the
+/// desktop portal for the screen, so the user picks it in a dialog.
+#[cfg(target_os = "linux")]
+fn pipewire(width: u32, height: u32, fps: u32, color: super::encoder::Colorimetry) -> Option<Box<dyn Capture>> {
+    if unsafe { ff::avfilter_get_by_name(c"pipewiregrab".as_ptr()) }.is_null() {
+        tracing::debug!("this FFmpeg has no pipewiregrab");
+        return None;
+    }
+    let node = super::encoder::render_node();
+    for desc in [
+        // DMA-BUF frames mapped into VAAPI and scaled there: zero-copy to the encoder.
+        format!("pipewiregrab=framerate={fps},hwmap=derive_device=vaapi,scale_vaapi=w={width}:h={height}:format=nv12:{}", vaapi_color(color)),
+        format!("pipewiregrab=framerate={fps}"),
+    ] {
+        match FilterCapture::open(&desc) {
+            Ok(c) => return Some(Box::new(c)),
+            Err(e) => tracing::warn!("{desc} (render node {node}): {e:#}"),
+        }
+    }
+    None
+}
+
+/// KMS scan-out capture (`kmsgrab`): the framebuffer as a DMA-BUF, mapped into
+/// VAAPI and scaled / converted to NV12 there, so frames reach a VAAPI encoder
+/// without touching the CPU. Needs `CAP_SYS_ADMIN`. The hardware cursor is on its
+/// own plane and isn't captured.
+#[cfg(target_os = "linux")]
+pub struct KmsCapture {
+    input: ScreenCapture,
+    graph: *mut ff::AVFilterGraph,
+    src: *mut ff::AVFilterContext,
+    sink: *mut ff::AVFilterContext,
+    out: *mut ff::AVFrame,
+    /// Pulled at open, handed out first.
+    first: Option<AvFrame>,
+}
+
+#[cfg(target_os = "linux")]
+unsafe impl Send for KmsCapture {}
+
+#[cfg(target_os = "linux")]
+impl KmsCapture {
+    /// `display` picks the DRM card (`/dev/dri/card1`); default `card0` or
+    /// `MOONLIGHT_HOST_KMS_DEVICE`.
+    pub fn open(display: Option<&str>, width: u32, height: u32, fps: u32, color: super::encoder::Colorimetry) -> anyhow::Result<Self> {
+        let card = display
+            .filter(|d| d.starts_with("/dev/dri/"))
+            .map(str::to_string)
+            .or_else(|| std::env::var("MOONLIGHT_HOST_KMS_DEVICE").ok())
+            .unwrap_or_else(|| "/dev/dri/card0".into());
+        let mut input = ScreenCapture::open_device("kmsgrab", "-", &[("device", card.clone())], fps)?;
+        // The first frame carries the DRM frames context the graph is built on.
+        let Some(Frame::Av(first)) = input.next_frame()? else { anyhow::bail!("kmsgrab gave no frame") };
+        let filters = format!("hwmap=derive_device=vaapi,scale_vaapi=w={width}:h={height}:format=nv12:{}", vaapi_color(color));
+        let mut me = unsafe { Self::graph(input, &first, fps, &filters)? };
+        let f = me.filter(&first)?;
+        tracing::info!(card, size = ?me.input.size, out = ?f.size(), format = ?f.format(), "KMS screen capture open (zero-copy)");
+        me.first = Some(f);
+        Ok(me)
+    }
+
+    unsafe fn graph(input: ScreenCapture, first: &AvFrame, fps: u32, filters: &str) -> anyhow::Result<Self> {
+        unsafe {
+            let mut graph = ff::avfilter_graph_alloc();
+            let f = &*first.as_ptr();
+            let args = CString::new(format!("video_size={}x{}:pix_fmt={}:time_base=1/{}:pixel_aspect=1/1", f.width, f.height, f.format, fps.max(1))).unwrap();
+            let mut src = ptr::null_mut();
+            let mut sink = ptr::null_mut();
+            let fail = |graph: &mut *mut ff::AVFilterGraph, msg: String| -> anyhow::Result<Self> {
+                ff::avfilter_graph_free(graph);
+                anyhow::bail!(msg)
+            };
+            if ff::avfilter_graph_create_filter(&mut src, ff::avfilter_get_by_name(c"buffer".as_ptr()), c"in".as_ptr(), args.as_ptr(), ptr::null_mut(), graph) < 0 {
+                return fail(&mut graph, "buffer source".into());
+            }
+            let par = ff::av_buffersrc_parameters_alloc();
+            (*par).format = f.format;
+            (*par).hw_frames_ctx = f.hw_frames_ctx;
+            let r = ff::av_buffersrc_parameters_set(src, par);
+            ff::av_free(par.cast());
+            if r < 0 {
+                return fail(&mut graph, "buffer source frames context".into());
+            }
+            if ff::avfilter_graph_create_filter(&mut sink, ff::avfilter_get_by_name(c"buffersink".as_ptr()), c"out".as_ptr(), ptr::null(), ptr::null_mut(), graph) < 0 {
+                return fail(&mut graph, "buffersink".into());
+            }
+            let mut outputs = ff::avfilter_inout_alloc();
+            (*outputs).name = ff::av_strdup(c"in".as_ptr());
+            (*outputs).filter_ctx = src;
+            let mut inputs = ff::avfilter_inout_alloc();
+            (*inputs).name = ff::av_strdup(c"out".as_ptr());
+            (*inputs).filter_ctx = sink;
+            let desc = CString::new(filters).unwrap();
+            let r = ff::avfilter_graph_parse_ptr(graph, desc.as_ptr(), &mut inputs, &mut outputs, ptr::null_mut());
+            ff::avfilter_inout_free(&mut inputs);
+            ff::avfilter_inout_free(&mut outputs);
+            if r < 0 {
+                return fail(&mut graph, format!("{filters}: {}", super::encoder::err_str(r)));
+            }
+            let r = ff::avfilter_graph_config(graph, ptr::null_mut());
+            if r < 0 {
+                return fail(&mut graph, format!("{filters}: {} (no VAAPI on this GPU?)", super::encoder::err_str(r)));
+            }
+            Ok(Self { input, graph, src, sink, out: ff::av_frame_alloc(), first: None })
+        }
+    }
+
+    fn filter(&mut self, frame: &AvFrame) -> anyhow::Result<AvFrame> {
+        unsafe {
+            let r = ff::av_buffersrc_add_frame_flags(self.src, frame.as_ptr(), ff::AV_BUFFERSRC_FLAG_KEEP_REF as c_int);
+            if r < 0 {
+                anyhow::bail!("KMS frame into the graph: {}", super::encoder::err_str(r));
+            }
+            let r = ff::av_buffersink_get_frame(self.sink, self.out);
+            if r < 0 {
+                anyhow::bail!("KMS frame out of the graph: {}", super::encoder::err_str(r));
+            }
+            let out = AvFrame::new_ref(self.out);
+            ff::av_frame_unref(self.out);
+            Ok(out)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Capture for KmsCapture {
+    fn next_frame(&mut self) -> anyhow::Result<Option<Frame>> {
+        if let Some(f) = self.first.take() {
+            return Ok(Some(Frame::Av(f)));
+        }
+        let Some(Frame::Av(raw)) = self.input.next_frame()? else { return Ok(None) };
+        Ok(Some(Frame::Av(self.filter(&raw)?)))
+    }
+    /// The screen's size (what absolute mouse positions map onto).
+    fn size(&self) -> (u32, u32) {
+        self.input.size
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for KmsCapture {
+    fn drop(&mut self) {
+        unsafe {
+            ff::av_frame_free(&mut self.out);
+            ff::avfilter_graph_free(&mut self.graph);
+        }
+    }
+}
+
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 /// Capture through a libavfilter source graph (e.g. `ddagrab` → `scale_d3d11`);
 /// frames stay on the GPU when the graph produces hardware frames.
 pub struct FilterCapture {
@@ -438,7 +630,7 @@ pub struct FilterCapture {
 
 unsafe impl Send for FilterCapture {}
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 impl FilterCapture {
     pub fn open(desc: &str) -> anyhow::Result<Self> {
         unsafe {

@@ -109,7 +109,6 @@ impl InputEvent {
 }
 
 /// Host → client messages produced by input backends.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feedback {
     /// Gamepad rumble: motor strengths 0..=65535.

@@ -35,7 +35,9 @@
       rule out the direct NVENC path.</p>
   </div>
   <div role="tabpanel" id="ts-linux" hidden>
-    <p>The host captures X11 with <code>x11grab</code>; use <code>--display :1</code> to pick another display.</p>
+    <p>The host captures X11 with <code>x11grab</code>; use <code>--display :1</code> to pick another display.
+      <code>--capture kms</code> captures without the CPU copy but needs <code>sudo setcap cap_sys_admin+ep moonlight-host</code>
+      and a VAAPI driver, and doesn't show the cursor.</p>
     <p>Gamepads need write access to <code>/dev/uinput</code>.</p>
   </div>
 </div>

@@ -3,8 +3,8 @@
   <thead><tr><th></th><th>Capture</th><th>Encode</th><th>Path to encoder</th></tr></thead>
   <tbody>
     <tr><td>macOS</td><td>ScreenCaptureKit, scaled and converted to NV12 or 10-bit IOSurfaces by WindowServer (AVFoundation fallback)</td><td>VideoToolbox, driven directly</td><td>Zero-copy</td></tr>
-    <tr><td>Windows</td><td>DXGI desktop duplication + <code>scale_d3d11</code> on the GPU (<code>gdigrab</code> fallback)</td><td>Direct NVENC; FFmpeg AMF, QSV or software</td><td>Zero-copy with NVENC and AMF</td></tr>
-    <tr><td>Linux</td><td><code>x11grab</code></td><td>Direct NVENC (CUDA); FFmpeg AMF, QSV, x264, x265 or SVT-AV1</td><td>CPU colour conversion</td></tr>
+    <tr><td>Windows</td><td>DXGI desktop duplication + <code>scale_d3d11</code> on the GPU (<code>gdigrab</code> fallback)</td><td>Direct NVENC, AMF and Quick Sync; FFmpeg for the rest</td><td>Zero-copy with NVENC and AMF</td></tr>
+    <tr><td>Linux</td><td><code>x11grab</code>; KMS (<code>--capture kms</code>, or by default on Wayland) mapped into VAAPI</td><td>Direct NVENC (CUDA) and Quick Sync; FFmpeg VAAPI, x264, x265 or SVT-AV1</td><td>Zero-copy from KMS to VAAPI; otherwise CPU colour conversion</td></tr>
   </tbody>
 </table>
 <ul>
@@ -16,12 +16,28 @@
     the client asks for it, and AES-GCM video for clients outside the local network (<code>--encrypt-video</code>).
     Sealing every packet costs about 0.2 ms of latency and 4&nbsp;% of a core at 50 Mbps.</li>
 </ul>
-<p>Set <code>MOONLIGHT_HOST_FFMPEG_ENCODER=1</code> to skip the direct VideoToolbox and NVENC encoders and go through FFmpeg.</p>
+<p>Set <code>MOONLIGHT_HOST_FFMPEG_ENCODER=1</code> to skip the direct VideoToolbox, NVENC, AMF and Quick Sync encoders and go
+  through FFmpeg.</p>
+
+<h3>Linux capture</h3>
+<p>On X11 the host uses <code>x11grab</code>, which draws the cursor. <code>--capture kms</code> reads the scan-out buffer
+  with <code>kmsgrab</code> and maps it into VAAPI, where it is scaled and converted to NV12 for a VAAPI encoder without
+  touching the CPU. KMS capture needs <code>CAP_SYS_ADMIN</code> (<code>sudo setcap cap_sys_admin+ep moonlight-host</code>)
+  and doesn't include the hardware cursor. On Wayland, <code>screen</code> tries PipeWire (only with an FFmpeg build that
+  has <code>pipewiregrab</code>), then KMS, then <code>x11grab</code>. <code>MOONLIGHT_HOST_RENDER_NODE</code> and
+  <code>MOONLIGHT_HOST_KMS_DEVICE</code> (or <code>--display /dev/dri/cardN</code>) pick the GPU.</p>
 
 <h2>Loss recovery</h2>
-<p>VideoToolbox (with long-term references), direct NVENC (<code>NvEncInvalidateRefFrames</code>) and software H.264
-  support reference frame invalidation. When a client reports lost frames, the next frame predicts from a reference the
-  client is known to have. The other encoders answer with a keyframe.</p>
+<p>VideoToolbox (with long-term references), direct NVENC (<code>NvEncInvalidateRefFrames</code>), direct AMF and
+  Quick Sync, and software H.264 support reference frame invalidation. When a client reports lost frames, the next frame
+  predicts from a reference the client is known to have. The other encoders (FFmpeg's, VAAPI) answer with a keyframe.</p>
+<p>FFmpeg's AMF and QSV wrappers have no per-frame reference control, so the host drives both directly: AMF through
+  <code>amfrt64.dll</code> (D3D11 capture surfaces go in without a copy), Quick Sync through the oneVPL dispatcher or the
+  GPU runtime (system-memory NV12; H.264 and HEVC, 8-bit). Four times a second the current frame is marked as one of two
+  long-term references. On a loss report, references from the lost frame on are dropped and the next frame predicts
+  from the newest one left; if none is left it is a keyframe.</p>
+<div class="callout warn"><span class="t">Not yet verified</span><p>The direct AMF and Quick Sync encoders are type-checked
+  but haven't run on AMD or Intel hardware yet.</p></div>
 <p>Software H.264 goes through libx264 directly, not FFmpeg's wrapper, because only the library has
   <code>x264_encoder_invalidate_reference</code>. For clients that can do H.264 invalidation it keeps four reference
   frames, which costs about 5&nbsp;% more encode time. A loss older than those four frames still costs a keyframe.
@@ -45,7 +61,7 @@
 <table>
   <thead><tr><th></th><th>Keyboard and mouse</th><th>Gamepads</th></tr></thead>
   <tbody>
-    <tr><td>macOS</td><td>CoreGraphics (grant Accessibility)</td><td>Virtual HID gamepad; needs Apple's <code>com.apple.developer.hid.virtual.device</code> entitlement. Unsigned builds ignore gamepads and log a warning.</td></tr>
+    <tr><td>macOS</td><td>CoreGraphics (grant Accessibility)</td><td>Virtual Xbox Wireless Controller (Bluetooth layout, which SDL and the GameController framework recognise), with rumble sent back to the client; <code>MOONLIGHT_HOST_MAC_PAD=generic</code> makes a plain HID pad. Needs Apple's <code>com.apple.developer.hid.virtual.device</code> entitlement. Unsigned builds ignore gamepads and log a warning.</td></tr>
     <tr><td>Windows</td><td><code>SendInput</code></td><td>Virtual Xbox 360 pads through ViGEmBus, with rumble sent back to the client</td></tr>
     <tr><td>Linux</td><td>XTest on X11</td><td>Virtual Xbox 360 pads through uinput (needs read and write access to <code>/dev/uinput</code>), with rumble sent back to the client</td></tr>
   </tbody>

@@ -34,9 +34,9 @@ impl Codec {
 
     fn candidates(self) -> &'static [&'static str] {
         match self {
-            Codec::H264 => &["h264_nvenc", "h264_amf", "h264_qsv", "h264_videotoolbox", "libx264", "libopenh264"],
-            Codec::Hevc => &["hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_videotoolbox", "libx265"],
-            Codec::Av1 => &["av1_nvenc", "av1_amf", "av1_qsv", "libsvtav1", "libaom-av1"],
+            Codec::H264 => &["h264_nvenc", "h264_amf", "h264_qsv", "h264_vaapi", "h264_videotoolbox", "libx264", "libopenh264"],
+            Codec::Hevc => &["hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_vaapi", "hevc_videotoolbox", "libx265"],
+            Codec::Av1 => &["av1_nvenc", "av1_amf", "av1_qsv", "av1_vaapi", "libsvtav1", "libaom-av1"],
         }
     }
 }
@@ -127,6 +127,21 @@ pub fn open_for(cfg: EncoderConfig, first: &Frame) -> anyhow::Result<Box<dyn Vid
             Ok(e) => return Ok(Box::new(e)),
             Err(e) => tracing::debug!("direct NVENC unavailable: {e:#}"),
         }
+        // AMF and Quick Sync directly: long-term references for loss recovery.
+        #[cfg(target_os = "windows")]
+        match super::amf::AmfEncoder::open(cfg, first) {
+            Ok(e) => return Ok(Box::new(e)),
+            Err(e) => tracing::debug!("direct AMF unavailable: {e:#}"),
+        }
+        // Quick Sync here takes system memory; GPU frames (VAAPI on Linux) stay on
+        // the GPU with FFmpeg's encoders instead.
+        let gpu_frames = matches!(first, Frame::Av(f) if unsafe { !(*f.as_ptr()).hw_frames_ctx.is_null() });
+        if !gpu_frames || cfg!(target_os = "windows") {
+            match super::qsv::QsvEncoder::open(cfg) {
+                Ok(e) => return Ok(Box::new(e)),
+                Err(e) => tracing::debug!("direct Quick Sync unavailable: {e:#}"),
+            }
+        }
     }
     let hw = match first {
         Frame::Av(f) => HwInput::from_frame(f),
@@ -176,6 +191,8 @@ impl HwInput {
     fn accepted_by(&self, name: &str) -> bool {
         match self.format {
             ff::AVPixelFormat::AV_PIX_FMT_D3D11 => name.ends_with("_nvenc") || name.ends_with("_amf"),
+            // KMS capture mapped and scaled on the GPU (zero-copy).
+            ff::AVPixelFormat::AV_PIX_FMT_VAAPI => name.ends_with("_vaapi"),
             _ => false,
         }
     }
@@ -193,6 +210,9 @@ pub struct Encoder {
     color: Colorimetry,
     /// Frames go to the encoder as GPU surfaces (no conversion).
     hw_input: bool,
+    /// Encoders that only take GPU surfaces (VAAPI) get CPU frames uploaded into this pool.
+    upload_pool: *mut ff::AVBufferRef,
+    uploaded: *mut ff::AVFrame,
 }
 
 // The FFmpeg objects are only touched from the thread that owns the encoder.
@@ -240,6 +260,11 @@ fn tune(name: &str, priv_data: *mut std::ffi::c_void, cfg: &EncoderConfig) {
             set("async_depth", "1");
             set("look_ahead", "0");
             set("forced_idr", "1");
+        }
+        n if n.ends_with("_vaapi") => {
+            set("rc_mode", "CBR");
+            // The default (2) keeps a second frame in flight: a frame of latency.
+            set("async_depth", "1");
         }
         n if n.ends_with("_videotoolbox") => {
             if cfg.max_ref_frames > 0 {
@@ -317,7 +342,7 @@ impl Encoder {
             }
             let pix_fmt = pick_pix_fmt(codec);
             let ctx = ff::avcodec_alloc_context3(codec);
-            let enc = Self {
+            let mut enc = Self {
                 name: name.to_string(),
                 ctx,
                 frame: ff::av_frame_alloc(),
@@ -327,20 +352,30 @@ impl Encoder {
                 pts: 0,
                 color: cfg.color,
                 hw_input: hw.is_some(),
+                upload_pool: ptr::null_mut(),
+                uploaded: ff::av_frame_alloc(),
             };
             let c = &mut *ctx;
             c.width = cfg.width as c_int;
             c.height = cfg.height as c_int;
-            let pix_fmt = match hw {
+            // The codec context's format, and that of the CPU frame we convert into.
+            let (pix_fmt, frame_fmt) = match hw {
                 Some(hw) => {
                     // The GPU already scaled/converted (or the encoder converts RGB itself).
                     c.width = hw.width as c_int;
                     c.height = hw.height as c_int;
                     c.hw_frames_ctx = ff::av_buffer_ref(hw.frames_ctx);
                     c.sw_pix_fmt = hw.sw_format;
-                    hw.format
+                    (hw.format, hw.format)
                 }
-                None => pix_fmt,
+                // VAAPI encoders take only VAAPI surfaces: convert to NV12 on the CPU, upload.
+                None if name.ends_with("_vaapi") => {
+                    enc.upload_pool = vaapi_pool(cfg.width, cfg.height)?;
+                    c.hw_frames_ctx = ff::av_buffer_ref(enc.upload_pool);
+                    c.sw_pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_NV12;
+                    (ff::AVPixelFormat::AV_PIX_FMT_VAAPI, ff::AVPixelFormat::AV_PIX_FMT_NV12)
+                }
+                None => (pix_fmt, pix_fmt),
             };
             c.time_base = ff::AVRational { num: 1, den: cfg.fps as c_int };
             c.framerate = ff::AVRational { num: cfg.fps as c_int, den: 1 };
@@ -382,7 +417,7 @@ impl Encoder {
                 anyhow::bail!("{}", err_str(r));
             }
             let f = &mut *enc.frame;
-            f.format = pix_fmt as c_int;
+            f.format = frame_fmt as c_int;
             f.width = c.width;
             f.height = c.height;
             f.color_range = c.color_range;
@@ -445,6 +480,19 @@ impl Encoder {
             } else {
                 dst.flags &= !(ff::AV_FRAME_FLAG_KEY as c_int);
             }
+            if !self.upload_pool.is_null() {
+                ff::av_frame_unref(self.uploaded);
+                let r = ff::av_hwframe_get_buffer(self.upload_pool, self.uploaded, 0);
+                if r < 0 {
+                    anyhow::bail!("VAAPI surface: {}", err_str(r));
+                }
+                let r = ff::av_hwframe_transfer_data(self.uploaded, self.frame, 0);
+                if r < 0 {
+                    anyhow::bail!("VAAPI upload: {}", err_str(r));
+                }
+                ff::av_frame_copy_props(self.uploaded, self.frame);
+                return self.submit(self.uploaded, &mut out);
+            }
             self.submit(self.frame, &mut out)
         }
     }
@@ -497,11 +545,48 @@ impl Drop for Encoder {
             ff::avcodec_free_context(&mut self.ctx);
             ff::av_frame_free(&mut self.frame);
             ff::av_frame_free(&mut self.download);
+            ff::av_frame_free(&mut self.uploaded);
+            ff::av_buffer_unref(&mut self.upload_pool);
             ff::av_packet_free(&mut self.pkt);
             if !self.sws.is_null() {
                 ff::sws_freeContext(self.sws);
             }
         }
+    }
+}
+
+/// The render node VAAPI runs on (`MOONLIGHT_HOST_RENDER_NODE`, else the first).
+pub fn render_node() -> String {
+    std::env::var("MOONLIGHT_HOST_RENDER_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into())
+}
+
+/// A pool of `width` × `height` NV12 VAAPI surfaces on a new device.
+fn vaapi_pool(width: u32, height: u32) -> anyhow::Result<*mut ff::AVBufferRef> {
+    unsafe {
+        let mut device = ptr::null_mut();
+        let node = CString::new(render_node()).unwrap();
+        let r = ff::av_hwdevice_ctx_create(&mut device, ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI, node.as_ptr(), ptr::null_mut(), 0);
+        if r < 0 {
+            anyhow::bail!("no VAAPI device: {}", err_str(r));
+        }
+        let mut frames = ff::av_hwframe_ctx_alloc(device);
+        ff::av_buffer_unref(&mut device);
+        if frames.is_null() {
+            anyhow::bail!("VAAPI frames context");
+        }
+        let fc = &mut *((*frames).data as *mut ff::AVHWFramesContext);
+        fc.format = ff::AVPixelFormat::AV_PIX_FMT_VAAPI;
+        fc.sw_format = ff::AVPixelFormat::AV_PIX_FMT_NV12;
+        fc.width = width as c_int;
+        fc.height = height as c_int;
+        // Fixed size: room for the encoder's references and frames in flight.
+        fc.initial_pool_size = 16;
+        let r = ff::av_hwframe_ctx_init(frames);
+        if r < 0 {
+            ff::av_buffer_unref(&mut frames);
+            anyhow::bail!("VAAPI surface pool: {}", err_str(r));
+        }
+        Ok(frames)
     }
 }
 

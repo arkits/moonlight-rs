@@ -98,10 +98,21 @@ pub fn hdr_supported() -> bool {
     false
 }
 
-/// Can the encoder recover from loss without a keyframe? (VideoToolbox LTR on macOS.)
+/// Can the encoder recover from loss without a keyframe? (NVENC invalidation, AMF /
+/// Quick Sync long-term references, VideoToolbox LTR on macOS.)
 pub fn rfi_supported() -> bool {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     if video::nvenc::probe_rfi() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    if video::amf::probe_rfi() {
+        tracing::info!("AMF with long-term references");
+        return true;
+    }
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if video::qsv::probe_rfi() {
+        tracing::info!("Quick Sync with long-term references");
         return true;
     }
     #[cfg(target_os = "macos")]

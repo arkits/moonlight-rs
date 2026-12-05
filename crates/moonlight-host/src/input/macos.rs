@@ -78,20 +78,23 @@ pub struct MacInjector {
     /// Pressed mouse buttons (bit n = Moonlight button n).
     buttons: u8,
     flags: u64,
+    /// Rumble from the virtual pads, back to the client.
+    feedback: crossbeam_channel::Sender<super::Feedback>,
 }
 
 unsafe impl Send for MacInjector {}
 
 impl MacInjector {
-    pub fn new(_feedback: crossbeam_channel::Sender<super::Feedback>) -> Self {
-        Self { source: unsafe { CGEventSourceCreate(HID_SYSTEM_STATE) }, pads: Default::default(), buttons: 0, flags: 0 }
+    pub fn new(feedback: crossbeam_channel::Sender<super::Feedback>) -> Self {
+        Self { source: unsafe { CGEventSourceCreate(HID_SYSTEM_STATE) }, pads: Default::default(), buttons: 0, flags: 0, feedback }
     }
 
     fn pad(&mut self, index: u8) -> Option<&super::mac_gamepad::HidGamepad> {
+        let feedback = self.feedback.clone();
         self.pads
             .entry(index)
             .or_insert_with(|| {
-                super::mac_gamepad::HidGamepad::create(index)
+                super::mac_gamepad::HidGamepad::create(index, feedback)
                     .map_err(|e| tracing::warn!("virtual gamepad {index}: {e:#}"))
                     .ok()
             })

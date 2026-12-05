@@ -2,12 +2,21 @@
 
 pub mod capture;
 pub mod encoder;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub mod ltr;
+pub mod nv12;
 pub mod packetizer;
 pub mod seal;
 #[cfg(has_x264)]
 pub mod x264;
+#[cfg(target_os = "windows")]
+pub mod amf;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub mod dl;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub mod nvenc;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub mod qsv;
 #[cfg(target_os = "macos")]
 pub mod sck;
 #[cfg(target_os = "macos")]
