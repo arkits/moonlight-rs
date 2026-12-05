@@ -118,6 +118,8 @@ impl BatchSender {
         debug_assert!(seg > 0 && buf.len().is_multiple_of(seg));
         #[cfg(target_os = "linux")]
         {
+            // Keep going past a failed run or datagram, like separate sends would.
+            let mut first_err = None;
             let per_send = (GSO_MAX_BYTES / seg).clamp(1, GSO_MAX_SEGMENTS);
             for run in buf.chunks(per_send * seg) {
                 if self.gso {
@@ -128,12 +130,18 @@ impl BatchSender {
                             tracing::info!("UDP GSO unavailable ({e}); using sendmmsg");
                             self.gso = false;
                         }
-                        Err(e) => return Err(e),
+                        // Something else (a full buffer, no route): retry this run's
+                        // datagrams one by one below, and report the error.
+                        Err(e) => {
+                            first_err.get_or_insert(e);
+                        }
                     }
                 }
-                linux::send_mmsg(sock, to, run, seg)?;
+                if let Err(e) = linux::send_mmsg(sock, to, run, seg) {
+                    first_err.get_or_insert(e);
+                }
             }
-            Ok(())
+            first_err.map_or(Ok(()), Err)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -266,13 +274,20 @@ mod linux {
                 m
             })
             .collect();
-        let mut done = 0;
+        let (mut done, mut first_err) = (0, None);
         while done < msgs.len() {
             let rest = &mut msgs[done..];
             // SAFETY: `rest` points at initialised headers whose buffers outlive the call.
-            done += retry(|| cvt(unsafe { libc::sendmmsg(sock.as_raw_fd(), rest.as_mut_ptr(), rest.len() as _, 0) }))?;
+            match retry(|| cvt(unsafe { libc::sendmmsg(sock.as_raw_fd(), rest.as_mut_ptr(), rest.len() as _, 0) })) {
+                Ok(n) => done += n,
+                // The datagram at `done` failed: skip it and send the rest.
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                    done += 1;
+                }
+            }
         }
-        Ok(())
+        first_err.map_or(Ok(()), Err)
     }
 
     /// Fill `slots` with up to `slots.len()` datagrams, blocking (per the socket's
