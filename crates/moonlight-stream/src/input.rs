@@ -266,7 +266,8 @@ impl InputSender {
 
     /// A motion sensor sample ([`MOTION_ACCEL`] in m/s², [`MOTION_GYRO`] in deg/s).
     /// Sent unreliably (the next sample supersedes it), except an all-zero gyro
-    /// sample, which is how a client says the gyro stopped.
+    /// sample, which is how a client says the gyro stopped. Samples are sequenced, so
+    /// one delayed in the network is dropped rather than overriding that stop.
     pub fn controller_motion(&self, index: u8, kind: u8, x: f32, y: f32, z: f32) -> bool {
         if !self.supports_controller_touch() {
             return false;
@@ -279,7 +280,7 @@ impl InputSender {
         let reliability = if kind == MOTION_GYRO && x == 0.0 && y == 0.0 && z == 0.0 {
             Reliability::Reliable
         } else {
-            Reliability::Unsequenced
+            Reliability::Unreliable
         };
         self.send_with(
             CHANNEL_SENSOR_BASE + index,

@@ -48,6 +48,9 @@ const PERIODIC_PING_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reliability {
     Reliable,
+    /// Unreliable but sequenced: dropped if it arrives after a later packet on its
+    /// channel, reliable ones included.
+    Unreliable,
     Unsequenced,
 }
 
@@ -292,6 +295,7 @@ fn run(
         let data = framer.seal(ptype, payload);
         let packet = match rel {
             Reliability::Reliable => enet::Packet::reliable(data.as_slice()),
+            Reliability::Unreliable => enet::Packet::unreliable(data.as_slice()),
             Reliability::Unsequenced => enet::Packet::unreliable_unsequenced(data.as_slice()),
         };
         let channel = if (channel as usize) < CHANNEL_COUNT {
