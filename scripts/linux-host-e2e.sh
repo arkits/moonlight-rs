@@ -29,7 +29,7 @@ sleep 3
 TEXT="hi Zé€!" DUMP=/tmp/frame.ppm RUST_LOG=warn /target/debug/examples/e2e 127.0.0.1 6
 echo "typed into xev (expect h i space Z eacute EuroSign exclam): $(grep -o "keysym 0x[0-9a-f]*, [A-Za-z0-9_]*" /tmp/xev.log | grep -v -E "Shift|Control" | awk "NR%2==1{print \$3}" | tr "\n" " ")"
 echo "pointer after streaming (started at 100,100; client moved it right): $(xdotool getmouselocation)"
-grep -E "can encode|screen capture|video encoding|libx264 directly|control stream|ending session" /tmp/host.log | sed "s/\x1b\[[0-9;]*m//g"
+grep -E "can encode|screen capture|video encoding|video send path|libx264 directly|control stream|ending session" /tmp/host.log | sed "s/\x1b\[[0-9;]*m//g"
 python3 - <<PY || true
 d=open("/tmp/frame.ppm","rb").read().split(b"\n",3)[3]
 at=lambda x,y: tuple(d[3*(y*1280+x):3*(y*1280+x)+3])

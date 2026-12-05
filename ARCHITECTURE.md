@@ -87,6 +87,8 @@ machines are sans-IO and tested end-to-end against each other, including the wro
     vectorised Reed-Solomon (NEON / AVX2 / SSSE3), a packetizer that builds packets and parity
     in one buffer, a lazy vectorised start-code scan, video sends on their own thread, and a
     VideoToolbox fallback from low-latency to standard mode when the frame rate needs it
+12. ✅ Host video encryption (`SS_ENC_VIDEO`): every packet AES-GCM sealed behind a 32-byte
+    prefix, requested from clients outside the local network by default (`--encrypt-video`)
 
 ### Where the time goes
 
@@ -107,22 +109,25 @@ What is left is almost all hardware: the encoder takes 9 ms (1080p), 14 ms (1440
 (4K, standard mode) per frame, however it is configured, and the paced send spreads a large
 frame over about 2 ms (80 % of 1 Gbps, as Sunshine does). Packetizing and reassembly now cost
 about 1 % of a core on the host and 0.1 % on the client at 4K120 / 150 Mbps; the UDP syscalls
-cost more than that.
+cost more than that. On Linux the host sends each run of 32 packets with one UDP GSO
+`sendmsg` (falling back to `sendmmsg`) and the client reads with `recvmmsg`; on loopback that
+takes sends from 0.48 to 0.11 µs a packet and receives from 0.17 to 0.11 µs
+(`moonlight-bench micro`, `udp/`). macOS and Windows still make one syscall per packet.
 
 Input takes a median 0.3 ms from the client's send call to the host's input thread (it was
 1.2 ms while the host's control thread polled on a 1 ms sleep; it now blocks on the socket).
 
 ## TODO
 
-- Host video encryption (`SS_ENC_VIDEO`): the host advertises control and audio encryption
-  only, so video is sent in the clear even to clients that ask for it.
-- Input the protocol has but neither side implements: touch and pen events, controller motion
-  sensors, touchpad, battery state, DualSense LEDs and adaptive triggers.
-- Batched UDP I/O: `sendmmsg` / UDP GSO on the Linux host and `recvmmsg` on Linux clients
-  (macOS has no public equivalent). One syscall per packet is now the largest CPU cost in the
-  transport.
-- Frames beyond four FEC blocks (about 1.2 MB at 20 % parity) are sent without parity, and a
-  block over 1023 packets overflows the header field; both only happen on extreme keyframes.
+- Extended controller input on the host: the client sends touchpad, motion and battery events
+  and applies LED colours and DualSense adaptive triggers (all working with Sunshine), but
+  `moonlight-host`'s virtual pads are Xbox 360 pads, so it advertises none of it. It needs a
+  virtual DualShock 4 / DualSense (ViGEm DS4, uhid on Linux).
+- Touchscreen and pen input: the protocol encoders are in `moonlight-stream`, but the client
+  app doesn't capture touch or pen events yet.
+- Reed-Solomon allows 255 packets per FEC block and the protocol four blocks per frame, so
+  parity thins out above ~1.2 MB and stops above ~1.4 MB (1392-byte packets); frames over
+  ~5.6 MB don't fit the header and are dropped. Only extreme keyframes get that large.
 - VideoToolbox: the low-latency → standard fallback is one-way and gives up LTR recovery.
   Submitting frames without waiting for each one does not help; the encoder does not
   overlap them (`pipelined_throughput` in `vt.rs` measures this).
@@ -145,7 +150,8 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
   Windows/Linux clients (the FFmpeg decode path is 8-bit).
 - Reference frame invalidation for AMF / QSV (needs their native APIs).
 - Linux zero-copy capture (KMS / PipeWire DMA-BUF) and VAAPI encoding.
-- Rumble from uinput pads on Linux and from the macOS HID pad (which itself needs Apple's
-  virtual-HID entitlement).
+- Rumble from the macOS virtual pad. Games only rumble controllers they recognise by
+  vendor and product ID, so the generic HID pad would have to present as a DualShock 4 or
+  Xbox pad; it also needs Apple's virtual-HID entitlement to exist at all.
 - X11 text input: the first off-layout Latin-1 character (e.g. é) is occasionally reported as
   NoSymbol by some clients right after the keycode remap.

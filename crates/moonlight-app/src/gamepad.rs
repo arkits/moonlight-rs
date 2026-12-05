@@ -1,6 +1,8 @@
-//! Gamepads via SDL3 → GameStream multi-controller packets, and host rumble →
-//! controller motors. SDL is what moonlight-qt uses too: it has the community
-//! controller database and drives rumble on macOS, Windows and Linux.
+//! Gamepads via SDL3 → GameStream multi-controller packets, plus touchpads,
+//! motion sensors and battery state; and host rumble, trigger rumble, LED colour
+//! and DualSense adaptive triggers → the controller. SDL is what moonlight-qt
+//! uses too: it has the community controller database and drives all of this on
+//! macOS, Windows and Linux.
 //!
 //! All SDL calls happen on one dedicated thread; the session talks to it
 //! through a channel.
@@ -11,8 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
-use moonlight_stream::InputSender;
-use moonlight_stream::input::{ControllerType, GamepadState, buttons};
+use moonlight_stream::input::{
+    ControllerType, GamepadState, MOTION_ACCEL, MOTION_GYRO, battery, buttons, caps, touch,
+};
+use moonlight_stream::{AdaptiveTriggers, InputSender};
 use sdl3_sys::everything::*;
 
 const MAX_PADS: usize = 16;
@@ -23,6 +27,9 @@ const RUMBLE_MS: u32 = 30_000;
 enum Command {
     Rumble { slot: u16, low: u16, high: u16 },
     RumbleTriggers { slot: u16, left: u16, right: u16 },
+    Motion { slot: u16, kind: u8, rate_hz: u16 },
+    Led { slot: u16, rgb: [u8; 3] },
+    AdaptiveTriggers(AdaptiveTriggers),
 }
 
 pub struct GamepadPoller {
@@ -64,6 +71,26 @@ impl GamepadPoller {
             right,
         });
     }
+
+    /// The host wants motion sensor `kind` at `rate_hz` (0 = stop).
+    pub fn set_motion(&self, controller: u16, kind: u8, rate_hz: u16) {
+        let _ = self.tx.send(Command::Motion {
+            slot: controller,
+            kind,
+            rate_hz,
+        });
+    }
+
+    pub fn set_led(&self, controller: u16, rgb: [u8; 3]) {
+        let _ = self.tx.send(Command::Led {
+            slot: controller,
+            rgb,
+        });
+    }
+
+    pub fn adaptive_triggers(&self, t: AdaptiveTriggers) {
+        let _ = self.tx.send(Command::AdaptiveTriggers(t));
+    }
 }
 
 impl Drop for GamepadPoller {
@@ -103,7 +130,94 @@ struct Pad {
     handle: *mut SDL_Gamepad,
     id: SDL_JoystickID,
     state: GamepadState,
+    /// Accelerometer and gyro reporting, as the host asked for it.
+    accel: Sensor,
+    gyro: Sensor,
 }
+
+/// A motion sensor the host may have asked for, throttled to its report rate.
+#[derive(Default)]
+struct Sensor {
+    /// Minimum time between samples sent; `None` when the host doesn't want them.
+    period_ns: Option<u64>,
+    last_ns: u64,
+    last: [f32; 3],
+}
+
+impl Sensor {
+    fn set_rate(&mut self, rate_hz: u16) {
+        self.period_ns = (rate_hz > 0).then(|| (1_000_000_000 / rate_hz as u64).max(1_000_000));
+        self.last_ns = 0;
+    }
+
+    /// Whether a sample taken at `now_ns` should be sent (the rate allows it and it changed).
+    fn take(&mut self, now_ns: u64, data: [f32; 3]) -> bool {
+        let Some(period) = self.period_ns else { return false };
+        if now_ns < self.last_ns + period || data == self.last {
+            return false;
+        }
+        self.last_ns = now_ns;
+        self.last = data;
+        true
+    }
+}
+
+/// SDL's power state → GameStream battery state and percentage.
+fn battery_state(state: SDL_PowerState, percent: i32) -> (u8, u8) {
+    let kind = if state == SDL_POWERSTATE_ON_BATTERY {
+        battery::DISCHARGING
+    } else if state == SDL_POWERSTATE_NO_BATTERY {
+        battery::NOT_PRESENT
+    } else if state == SDL_POWERSTATE_CHARGING {
+        battery::CHARGING
+    } else if state == SDL_POWERSTATE_CHARGED {
+        battery::FULL
+    } else {
+        battery::UNKNOWN
+    };
+    let percent = if percent < 0 {
+        battery::PERCENT_UNKNOWN
+    } else {
+        percent.min(100) as u8
+    };
+    (kind, percent)
+}
+
+/// What the controller can do, for the arrival message.
+fn capabilities(pad: *mut SDL_Gamepad) -> u16 {
+    unsafe {
+        let props = SDL_GetGamepadProperties(pad);
+        let has = |name: *const std::ffi::c_char| SDL_GetBooleanProperty(props, name, false);
+        let mut c = caps::ANALOG_TRIGGERS;
+        if has(SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN) {
+            c |= caps::RUMBLE;
+        }
+        if has(SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN) {
+            c |= caps::TRIGGER_RUMBLE;
+        }
+        if has(SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN) {
+            c |= caps::RGB_LED;
+        }
+        let touchpads = SDL_GetNumGamepadTouchpads(pad);
+        if touchpads > 0 {
+            c |= caps::TOUCHPAD;
+        }
+        if touchpads > 1 {
+            c |= caps::DUAL_TOUCHPAD;
+        }
+        if SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) {
+            c |= caps::ACCEL;
+        }
+        if SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) {
+            c |= caps::GYRO;
+        }
+        // SDL reports power state for every controller (wired ones as charging or no battery).
+        c | caps::BATTERY_STATE
+    }
+}
+
+/// rad/s → deg/s.
+const RAD_TO_DEG: f32 = 57.295_78;
 
 fn sdl_error() -> String {
     unsafe {
@@ -154,6 +268,13 @@ fn read_state(pad: *mut SDL_Gamepad) -> GamepadState {
     }
 }
 
+/// The slot and state of the pad SDL knows as `id`.
+fn find(pads: &mut [Option<Pad>; MAX_PADS], id: SDL_JoystickID) -> Option<(u8, &mut Pad)> {
+    pads.iter_mut()
+        .enumerate()
+        .find_map(|(i, p)| p.as_mut().filter(|p| p.id == id).map(|p| (i as u8, p)))
+}
+
 /// Start + Back + LB + RB.
 const QUIT_COMBO: u32 = buttons::START | buttons::BACK | buttons::LB | buttons::RB;
 
@@ -199,16 +320,11 @@ fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool, quit: &Atom
                         handle,
                         id,
                         state: GamepadState::default(),
+                        accel: Sensor::default(),
+                        gyro: Sensor::default(),
                     });
-                    tracing::info!(slot, name, ?kind, "gamepad connected");
-                    // Capabilities: analog triggers + rumble (+ trigger rumble on Xbox One/Series).
-                    let caps = 0x01
-                        | 0x02
-                        | if kind == ControllerType::Xbox {
-                            0x04
-                        } else {
-                            0
-                        };
+                    let caps = capabilities(handle);
+                    tracing::info!(slot, name, ?kind, caps = format!("{caps:#x}"), "gamepad connected");
                     input.controller_arrival(
                         slot as u8,
                         mask(&pads),
@@ -216,6 +332,12 @@ fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool, quit: &Atom
                         0x000F_F7FF | buttons::MISC | buttons::TOUCHPAD,
                         caps,
                     );
+                    let mut percent = -1;
+                    let (state, percent) =
+                        battery_state(SDL_GetGamepadPowerInfo(handle, &mut percent), percent);
+                    if state != battery::UNKNOWN {
+                        input.controller_battery(slot as u8, state, percent);
+                    }
                 } else if kind == SDL_EVENT_GAMEPAD_REMOVED {
                     let id = ev.gdevice.which;
                     if let Some(slot) = pads
@@ -227,6 +349,45 @@ fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool, quit: &Atom
                         tracing::info!(slot, "gamepad disconnected");
                         input.controller(slot as u8, mask(&pads), &GamepadState::default());
                     }
+                } else if kind == SDL_EVENT_GAMEPAD_SENSOR_UPDATE {
+                    let e = ev.gsensor;
+                    let Some((slot, pad)) = find(&mut pads, e.which) else { continue };
+                    if e.sensor == SDL_SENSOR_ACCEL.0 {
+                        if pad.accel.take(e.timestamp, e.data) {
+                            let [x, y, z] = e.data;
+                            input.controller_motion(slot, MOTION_ACCEL, x, y, z);
+                        }
+                    } else if e.sensor == SDL_SENSOR_GYRO.0 && pad.gyro.take(e.timestamp, e.data) {
+                        let [x, y, z] = e.data.map(|v| v * RAD_TO_DEG);
+                        input.controller_motion(slot, MOTION_GYRO, x, y, z);
+                    }
+                } else if kind == SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN
+                    || kind == SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION
+                    || kind == SDL_EVENT_GAMEPAD_TOUCHPAD_UP
+                {
+                    let e = ev.gtouchpad;
+                    let Some((slot, _)) = find(&mut pads, e.which) else { continue };
+                    let event = if kind == SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN {
+                        touch::DOWN
+                    } else if kind == SDL_EVENT_GAMEPAD_TOUCHPAD_UP {
+                        touch::UP
+                    } else {
+                        touch::MOVE
+                    };
+                    input.controller_touch(
+                        slot,
+                        event,
+                        e.touchpad as u8,
+                        e.finger as u32,
+                        e.x,
+                        e.y,
+                        e.pressure,
+                    );
+                } else if kind == SDL_EVENT_JOYSTICK_BATTERY_UPDATED {
+                    let e = ev.jbattery;
+                    let Some((slot, _)) = find(&mut pads, e.which) else { continue };
+                    let (state, percent) = battery_state(e.state, e.percent);
+                    input.controller_battery(slot, state, percent);
                 }
             }
 
@@ -239,6 +400,46 @@ fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool, quit: &Atom
                                 low,
                                 high,
                                 if low == 0 && high == 0 { 0 } else { RUMBLE_MS },
+                            );
+                        }
+                    }
+                    Command::Motion {
+                        slot,
+                        kind,
+                        rate_hz,
+                    } => {
+                        let Some(Some(p)) = pads.get_mut(slot as usize) else { continue };
+                        let (sensor, state) = match kind {
+                            MOTION_ACCEL => (SDL_SENSOR_ACCEL, &mut p.accel),
+                            MOTION_GYRO => (SDL_SENSOR_GYRO, &mut p.gyro),
+                            _ => continue,
+                        };
+                        let was_on = state.period_ns.is_some();
+                        state.set_rate(rate_hz);
+                        if !SDL_SetGamepadSensorEnabled(p.handle, sensor, rate_hz > 0) {
+                            tracing::debug!(slot, kind, "sensor unavailable: {}", sdl_error());
+                        }
+                        tracing::info!(slot, kind, rate_hz, "motion reporting");
+                        // A zero gyro sample tells the host the gyro stopped.
+                        if was_on && rate_hz == 0 && kind == MOTION_GYRO {
+                            input.controller_motion(slot as u8, MOTION_GYRO, 0.0, 0.0, 0.0);
+                        }
+                    }
+                    Command::Led { slot, rgb } => {
+                        if let Some(Some(p)) = pads.get(slot as usize) {
+                            SDL_SetGamepadLED(p.handle, rgb[0], rgb[1], rgb[2]);
+                        }
+                    }
+                    Command::AdaptiveTriggers(t) => {
+                        // DualSense only; the effect report is its native format.
+                        if let Some(Some(p)) = pads.get(t.controller as usize)
+                            && SDL_GetGamepadType(p.handle) == SDL_GAMEPAD_TYPE_PS5
+                        {
+                            let effect = t.ds5_effect();
+                            SDL_SendGamepadEffect(
+                                p.handle,
+                                effect.as_ptr().cast(),
+                                effect.len() as i32,
                             );
                         }
                     }
@@ -282,9 +483,40 @@ fn run(input: InputSender, rx: Receiver<Command>, stop: &AtomicBool, quit: &Atom
 
     unsafe {
         for p in pads.iter_mut().filter_map(Option::take) {
+            SDL_SetGamepadSensorEnabled(p.handle, SDL_SENSOR_ACCEL, false);
+            SDL_SetGamepadSensorEnabled(p.handle, SDL_SENSOR_GYRO, false);
             SDL_RumbleGamepad(p.handle, 0, 0, 0);
             SDL_CloseGamepad(p.handle);
         }
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensors_follow_the_host_rate_and_skip_repeats() {
+        let mut s = Sensor::default();
+        assert!(!s.take(1, [1.0, 0.0, 0.0]), "off until the host asks");
+        s.set_rate(100); // every 10 ms
+        assert!(s.take(10_000_000, [1.0, 0.0, 0.0]));
+        assert!(!s.take(15_000_000, [2.0, 0.0, 0.0]), "too soon");
+        assert!(s.take(20_000_000, [2.0, 0.0, 0.0]));
+        assert!(!s.take(40_000_000, [2.0, 0.0, 0.0]), "unchanged");
+        s.set_rate(5000);
+        assert_eq!(s.period_ns, Some(1_000_000), "at most 1 kHz");
+        s.set_rate(0);
+        assert!(!s.take(u64::MAX / 2, [3.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn battery_states_map_to_gamestream() {
+        assert_eq!(battery_state(SDL_POWERSTATE_ON_BATTERY, 42), (battery::DISCHARGING, 42));
+        assert_eq!(battery_state(SDL_POWERSTATE_CHARGING, -1), (battery::CHARGING, battery::PERCENT_UNKNOWN));
+        assert_eq!(battery_state(SDL_POWERSTATE_CHARGED, 100), (battery::FULL, 100));
+        assert_eq!(battery_state(SDL_POWERSTATE_NO_BATTERY, -1).0, battery::NOT_PRESENT);
+        assert_eq!(battery_state(SDL_POWERSTATE_ERROR, 7).0, battery::UNKNOWN);
     }
 }

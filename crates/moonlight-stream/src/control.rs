@@ -14,14 +14,17 @@ use rusty_enet as enet;
 
 use crate::crypto::{StreamCipher, TAG_LEN, tagged_iv};
 use crate::handshake::{Negotiated, SS_ENC_CONTROL_V2};
-use crate::session::{SessionEvent, TerminationReason};
+use crate::session::{AdaptiveTriggers, SessionEvent, TerminationReason};
 use crate::{Error, Result};
 
 pub const CHANNEL_GENERIC: u8 = 0x00;
 pub const CHANNEL_URGENT: u8 = 0x01;
 pub const CHANNEL_KEYBOARD: u8 = 0x02;
 pub const CHANNEL_MOUSE: u8 = 0x03;
+pub const CHANNEL_PEN: u8 = 0x04;
+pub const CHANNEL_TOUCH: u8 = 0x05;
 pub const CHANNEL_GAMEPAD_BASE: u8 = 0x10;
+pub const CHANNEL_SENSOR_BASE: u8 = 0x20;
 const CHANNEL_COUNT: usize = 0x30;
 
 // Gen 7 encrypted packet types.
@@ -35,6 +38,9 @@ const PTYPE_RUMBLE: u16 = 0x010b;
 const PTYPE_TERMINATION: u16 = 0x0109;
 const PTYPE_HDR: u16 = 0x010e;
 const PTYPE_RUMBLE_TRIGGERS: u16 = 0x5500;
+const PTYPE_SET_MOTION_EVENT: u16 = 0x5501;
+const PTYPE_SET_RGB_LED: u16 = 0x5502;
+const PTYPE_SET_ADAPTIVE_TRIGGERS: u16 = 0x5503;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PERIODIC_PING_INTERVAL: Duration = Duration::from_millis(100);
@@ -42,6 +48,9 @@ const PERIODIC_PING_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reliability {
     Reliable,
+    /// Unreliable but sequenced: dropped if it arrives after a later packet on its
+    /// channel, reliable ones included.
+    Unreliable,
     Unsequenced,
 }
 
@@ -286,6 +295,7 @@ fn run(
         let data = framer.seal(ptype, payload);
         let packet = match rel {
             Reliability::Reliable => enet::Packet::reliable(data.as_slice()),
+            Reliability::Unreliable => enet::Packet::unreliable(data.as_slice()),
             Reliability::Unsequenced => enet::Packet::unreliable_unsequenced(data.as_slice()),
         };
         let channel = if (channel as usize) < CHANNEL_COUNT {
@@ -492,6 +502,42 @@ fn handle_message(
             let _ = events.send(SessionEvent::HdrMode(p.first().copied().unwrap_or(0) != 0));
             None
         }
+        PTYPE_SET_MOTION_EVENT => {
+            // LE16 controller, LE16 report rate (0 = off), u8 motion type
+            if let (Some(c), Some(rate), Some(&kind)) = (le16(0), le16(2), p.get(4)) {
+                let _ = events.send(SessionEvent::SetMotionEvent {
+                    controller: c,
+                    motion_type: kind,
+                    report_rate_hz: rate,
+                });
+            }
+            None
+        }
+        PTYPE_SET_RGB_LED => {
+            if let (Some(c), Some(rgb)) = (le16(0), p.get(2..5)) {
+                let _ = events.send(SessionEvent::SetLed {
+                    controller: c,
+                    rgb: [rgb[0], rgb[1], rgb[2]],
+                });
+            }
+            None
+        }
+        PTYPE_SET_ADAPTIVE_TRIGGERS => {
+            // LE16 controller, flags, type left, type right, left[10], right[10]
+            if let (Some(c), Some(h), Some(l), Some(r)) =
+                (le16(0), p.get(2..5), p.get(5..15), p.get(15..25))
+            {
+                let _ = events.send(SessionEvent::AdaptiveTriggers(AdaptiveTriggers {
+                    controller: c,
+                    flags: h[0],
+                    left_type: h[1],
+                    right_type: h[2],
+                    left: l.try_into().unwrap(),
+                    right: r.try_into().unwrap(),
+                }));
+            }
+            None
+        }
         _ => None,
     }
 }
@@ -499,6 +545,38 @@ fn handle_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_sunshine_controller_messages() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let saw = AtomicBool::new(true);
+        // Gyro at 100 Hz for controller 1.
+        handle_message(PTYPE_SET_MOTION_EVENT, &[1, 0, 100, 0, 2], &tx, &saw);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(SessionEvent::SetMotionEvent { controller: 1, motion_type: 2, report_rate_hz: 100 })
+        ));
+        handle_message(PTYPE_SET_RGB_LED, &[0, 0, 255, 16, 32], &tx, &saw);
+        assert!(matches!(rx.try_recv(), Ok(SessionEvent::SetLed { controller: 0, rgb: [255, 16, 32] })));
+
+        let mut p = vec![2, 0, AdaptiveTriggers::LEFT | AdaptiveTriggers::RIGHT, 0x21, 0x26];
+        p.extend(1..=10u8);
+        p.extend(11..=20u8);
+        handle_message(PTYPE_SET_ADAPTIVE_TRIGGERS, &p, &tx, &saw);
+        let Ok(SessionEvent::AdaptiveTriggers(t)) = rx.try_recv() else { panic!() };
+        assert_eq!((t.controller, t.left_type, t.right_type, t.left[0], t.right[9]), (2, 0x21, 0x26, 1, 20));
+        // In SDL's DS5EffectsState_t: enable bits, right effect at 10, left at 21.
+        let e = t.ds5_effect();
+        assert_eq!(e[0], 0x0C);
+        assert_eq!((e[10], e[11], e[20]), (0x26, 11, 20));
+        assert_eq!((e[21], e[22], e[31]), (0x21, 1, 10));
+        assert!(e[32..].iter().all(|&b| b == 0), "lightbar and other fields untouched");
+
+        // Truncated messages are ignored.
+        handle_message(PTYPE_SET_ADAPTIVE_TRIGGERS, &p[..20], &tx, &saw);
+        handle_message(PTYPE_SET_RGB_LED, &[0, 0, 1], &tx, &saw);
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn frame_roundtrip_via_host_iv() {

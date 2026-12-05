@@ -18,7 +18,7 @@ use std::sync::Arc;
 use moonlight_common::stream_config::ServerCodecModeSupport as Scm;
 use moonlight_common::{DEFAULT_HTTP_PORT, MDNS_SERVICE_TYPE};
 
-pub use host::{Host, Options};
+pub use host::{Host, Options, VideoEncryption};
 use video::encoder::Codec;
 
 /// What this machine can encode.

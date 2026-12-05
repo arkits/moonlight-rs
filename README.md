@@ -100,7 +100,9 @@ dependencies, but a release build has more headroom at high frame rates.
 - HDR10 (HEVC/AV1 Main10) on macOS, rendered with extended dynamic range and tone-mapped to
   the display's headroom
 - Opus stereo and surround with audio FEC
-- Keyboard; absolute and captured (relative) mouse; SDL3 gamepads with rumble and trigger rumble
+- Keyboard; absolute and captured (relative) mouse; SDL3 gamepads with rumble and trigger rumble,
+  touchpads, motion sensors, battery state, LED colour and DualSense adaptive triggers (with hosts
+  that support them, such as Sunshine)
 - Auto-reconnect, and an auto bitrate that learns from previous sessions
 - Frame pacing, V-Sync, a stats overlay with graphs, and per-second CSV stats logs
 - Couch mode: arrow keys, D-pad or left stick move focus; A/Enter opens, B/Esc goes back,
@@ -155,6 +157,7 @@ entry, and starts the app hidden.
 moonlight-host                                   # stream this machine's screen
 moonlight-host --capture test --audio tone       # test pattern + 440 Hz tone
 moonlight-host --pin 1234                        # fixed PIN for unattended pairing
+moonlight-host --encrypt-video always            # encrypt video on the LAN too (default: remote clients only)
 moonlight-host pin 1234                          # enter a PIN into a running host
 moonlight-host unpair-all                        # forget every client
 ```
@@ -183,7 +186,8 @@ PIN it shows into the host terminal or the desktop app.
   advertised.
 - Streams use Sunshine's wire format: 20 % Reed-Solomon FEC in up to four blocks per frame,
   paced UDP sends, Opus CBR with 4+2 audio FEC on a steady 5 ms clock, AES-GCM control,
-  encrypted RTSP, and AES-CBC audio when the client asks for it.
+  encrypted RTSP, AES-CBC audio when the client asks for it, and AES-GCM video for clients
+  outside the local network (`--encrypt-video`).
 - **Loss recovery:** VideoToolbox (long-term references), direct NVENC
   (`NvEncInvalidateRefFrames`) and software H.264 through libx264 directly
   (`x264_encoder_invalidate_reference`) support reference frame invalidation. When a client
@@ -206,8 +210,8 @@ repaired with keyframes.
 - **Keyboard and mouse:** CoreGraphics on macOS (grant Accessibility), `SendInput` on Windows,
   XTest on X11. On X11, characters missing from the keyboard layout are typed through
   temporarily remapped keycodes.
-- **Gamepads:** virtual Xbox 360 pads through uinput on Linux, and through ViGEmBus on Windows
-  (with rumble sent back to the client). On macOS a virtual HID gamepad needs Apple's
+- **Gamepads:** virtual Xbox 360 pads through uinput on Linux and through ViGEmBus on Windows,
+  both with rumble sent back to the client. On macOS a virtual HID gamepad needs Apple's
   `com.apple.developer.hid.virtual.device` entitlement; unsigned builds ignore gamepads and
   log a warning.
 
