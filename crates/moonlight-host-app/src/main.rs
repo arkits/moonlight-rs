@@ -41,21 +41,9 @@ struct HostApp {
     _subs: Vec<gpui::Subscription>,
 }
 
-/// The LAN address clients should use (route lookup only; nothing is sent).
+/// The LAN addresses clients should use.
 fn lan_addresses() -> Vec<String> {
-    let mut out = Vec::new();
-    for probe in ["192.0.2.1:9", "[2001:db8::1]:9"] {
-        let bind = if probe.starts_with('[') { "[::]:0" } else { "0.0.0.0:0" };
-        if let Ok(s) = std::net::UdpSocket::bind(bind)
-            && s.connect(probe).is_ok()
-            && let Ok(a) = s.local_addr()
-            && !a.ip().is_loopback()
-            && !a.ip().is_unspecified()
-        {
-            out.push(a.ip().to_string());
-        }
-    }
-    out
+    moonlight_host::web::lan_addresses().into_iter().map(|ip| ip.to_string()).collect()
 }
 
 impl HostApp {
@@ -373,6 +361,16 @@ impl Render for HostApp {
             .children(codecs)
             .child(list_row().child(div().text_color(c(MUTED)).child("Loss recovery")).child(div().text_size(px(T_SM)).child(if caps.rfi { "Reference invalidation" } else { "Keyframes" })));
 
+        // ---- browser client
+        let web_url = |a: &String| if a.contains(':') { format!("https://[{a}]:{}", moonlight_host::web::WEB_PORT) } else { format!("https://{a}:{}", moonlight_host::web::WEB_PORT) };
+        let web_panel = panel()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(list_row().border_t_0().child(div().text_color(c(MUTED)).child("Open")).child(div().font_family(MONO).text_size(px(T_SM)).child(self.addresses.first().map(web_url).unwrap_or_else(|| format!("https://<this computer>:{}", moonlight_host::web::WEB_PORT)))))
+            .child(list_row().child(div().text_color(c(MUTED)).child("Access code")).child(div().font_family(MONO).text_size(px(T_MD)).child(host.web_code())))
+            .child(div().px(px(16.)).py(px(10.)).border_t_1().border_color(line()).child(caption("No app needed. Your browser asks you to trust this computer the first time.")));
+
         // ---- apps
         let app_rows: Vec<_> = apps
             .iter()
@@ -436,6 +434,7 @@ impl Render for HostApp {
                         .child(div().flex_1().child(enter(group("Paired devices", clients_panel), "clients", 30)))
                         .child(div().flex_1().child(enter(group("This computer", computer_panel), "computer", 60))),
                 )
+                .child(enter(group("Play in a browser", web_panel), "web", 75))
                 .child(enter(group("Apps", apps_panel), "apps", 90)),
         )
     }

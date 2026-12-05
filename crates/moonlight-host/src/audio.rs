@@ -20,7 +20,7 @@ use crate::host::{LaunchSession, Options};
 use crate::rtsp::{OPUS_LAYOUTS, SS_ENC_AUDIO};
 use crate::stream::{Shared, StreamParams, wait_for_ping};
 
-const SAMPLE_RATE: u32 = 48_000;
+pub(crate) const SAMPLE_RATE: u32 = 48_000;
 const DATA_SHARDS: usize = 4;
 const FEC_SHARDS: usize = 2;
 const PT_AUDIO: u8 = 97;
@@ -38,11 +38,11 @@ fn layout_index(channels: u8, high_quality: bool) -> usize {
     base + high_quality as usize
 }
 
-struct OpusEncoder(*mut opus::OpusMSEncoder);
+pub(crate) struct OpusEncoder(*mut opus::OpusMSEncoder);
 unsafe impl Send for OpusEncoder {}
 
 impl OpusEncoder {
-    fn new(channels: u8, high_quality: bool) -> anyhow::Result<Self> {
+    pub(crate) fn new(channels: u8, high_quality: bool) -> anyhow::Result<Self> {
         let i = layout_index(channels, high_quality);
         let (ch, streams, coupled, mapping) = OPUS_LAYOUTS[i];
         let mut err = 0;
@@ -59,7 +59,7 @@ impl OpusEncoder {
         Ok(Self(enc))
     }
 
-    fn encode(&mut self, pcm: &[f32], frame_size: usize, out: &mut [u8]) -> anyhow::Result<usize> {
+    pub(crate) fn encode(&mut self, pcm: &[f32], frame_size: usize, out: &mut [u8]) -> anyhow::Result<usize> {
         let n = unsafe { opus::opus_multistream_encode_float(self.0, pcm.as_ptr(), frame_size as i32, out.as_mut_ptr(), out.len() as i32) };
         if n < 0 {
             anyhow::bail!("opus encode error {n}");
@@ -82,13 +82,13 @@ type Ring = Arc<std::sync::Mutex<std::collections::VecDeque<f32>>>;
 /// every `packet_ms`), so packet timing never depends on when — or whether —
 /// the device delivers data. WASAPI loopback, for one, delivers nothing at all
 /// while the system is silent.
-enum Source {
+pub(crate) enum Source {
     Generated { tone: bool, phase: f32 },
     Captured { ring: Ring, primed: bool, _stream: cpal::Stream },
 }
 
 impl Source {
-    fn open(spec: &str, channels: usize) -> anyhow::Result<Self> {
+    pub(crate) fn open(spec: &str, channels: usize) -> anyhow::Result<Self> {
         let generated = |tone| Source::Generated { tone, phase: 0.0 };
         match spec {
             "silence" => Ok(generated(false)),
@@ -106,7 +106,7 @@ impl Source {
     }
 
     /// Fill `frame` (one packet's worth) without blocking.
-    fn read(&mut self, frame: &mut [f32], channels: usize) {
+    pub(crate) fn read(&mut self, frame: &mut [f32], channels: usize) {
         match self {
             Source::Generated { tone, phase } => {
                 for s in frame.chunks_exact_mut(channels) {

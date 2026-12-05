@@ -55,6 +55,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots-no-provider"] }
 mdns-sd = "0.22"
+# Browser streaming (WebRTC, pure-Rust crypto)
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
 
 # Misc
 anyhow = "1"

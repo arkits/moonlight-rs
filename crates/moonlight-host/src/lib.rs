@@ -12,6 +12,7 @@ pub mod rtsp;
 pub mod state;
 pub mod stream;
 pub mod video;
+pub mod web;
 
 use std::sync::Arc;
 
@@ -75,10 +76,12 @@ pub async fn serve(host: Arc<Host>) -> anyhow::Result<()> {
     let _mdns = advertise(&host.options.name, &host.uuid()).map_err(|e| tracing::warn!("mDNS advertisement failed: {e:#}")).ok();
     let rtsp = tokio::spawn(rtsp::serve(host.clone()));
     let api = tokio::spawn(http::serve(host.clone()));
+    let web = tokio::spawn(web::serve(host.clone()));
     tracing::info!(name = %host.options.name, "host ready");
     tokio::select! {
         r = rtsp => r??,
         r = api => r??,
+        r = web => r??,
     }
     Ok(())
 }
