@@ -1,11 +1,136 @@
-<p>moonlight-rs is built from source with Cargo. The Rust toolchain is pinned in <code>rust-toolchain.toml</code>,
-  so <a href="https://rustup.rs">rustup</a> installs the right version the first time you build.</p>
+<p>Every push to <code>main</code> that passes CI publishes prebuilt binaries as the rolling
+  <a href="https://github.com/arkits/moonlight-rs/releases/tag/nightly">nightly release</a>. Each download has the
+  client (<code>moonlight</code>) and both forms of the host (<code>moonlight-host-app</code> and
+  <code>moonlight-host</code>). Install them with one command, download them by hand, or
+  <a href="#build-from-source">build from source</a>.</p>
 
-<h2>Get the source</h2>
+<h2>Install with one command</h2>
+<div class="tabs">
+  <div role="tablist" aria-label="Platform">
+    <button role="tab" type="button" data-tab="macos" aria-controls="quick-macos" aria-selected="true">macOS</button>
+    <button role="tab" type="button" data-tab="windows" aria-controls="quick-windows" aria-selected="false" tabindex="-1">Windows</button>
+    <button role="tab" type="button" data-tab="linux" aria-controls="quick-linux" aria-selected="false" tabindex="-1">Linux</button>
+  </div>
+  <div role="tabpanel" id="quick-macos">
+    <p>Apple silicon. In Terminal:</p>
+    <pre><code><span class="p">$ </span>curl -fsSL https://arkits.github.io/moonlight-rs/install.sh | sh</code></pre>
+    <p>This unpacks the release into <code>~/.local/share/moonlight-rs</code> and adds <code>moonlight</code>,
+      <code>moonlight-host-app</code> and <code>moonlight-host</code> to <code>~/.local/bin</code>. FFmpeg and Opus
+      are bundled, so you don't need Homebrew. The binaries are unsigned, but a download made with
+      <code>curl</code> isn't quarantined, so Gatekeeper doesn't block them.</p>
+  </div>
+  <div role="tabpanel" id="quick-windows" hidden>
+    <p>x86_64. In PowerShell:</p>
+    <pre><code><span class="p">&gt; </span>irm https://arkits.github.io/moonlight-rs/install.ps1 | iex</code></pre>
+    <p>This unpacks the release into <code>%LOCALAPPDATA%\Programs\moonlight-rs</code>, adds that folder to your
+      user <code>PATH</code>, and puts <strong>Moonlight</strong> and <strong>Moonlight Host</strong> in the Start menu.
+      The FFmpeg DLLs come with it. Open a new terminal before you use the commands.</p>
+  </div>
+  <div role="tabpanel" id="quick-linux" hidden>
+    <p>x86_64, on a distribution with FFmpeg 7 (Debian 13, Ubuntu 25.04 or newer):</p>
+    <pre><code><span class="p">$ </span>curl -fsSL https://arkits.github.io/moonlight-rs/install.sh | sh</code></pre>
+    <p>This unpacks the release into <code>~/.local/share/moonlight-rs</code> and adds the three commands to
+      <code>~/.local/bin</code>. The binaries use your system's FFmpeg and audio libraries. If any are missing, the
+      installer lists them and prints the <code>apt</code> command that installs them (see
+      <a href="#runtime-requirements">Runtime requirements</a>).</p>
+  </div>
+</div>
+<p>The installer checks the archive against the release's <code>SHA256SUMS</code>. If <code>~/.local/bin</code>
+  isn't on your <code>PATH</code>, it prints the line to add. Then <a href="{{root}}docs/first-stream/">start your first stream</a>.</p>
+
+<div class="callout warn">
+  <span class="t">Nightly builds</span>
+  <p>These are untested builds of whatever is on <code>main</code>, and they aren't code-signed. For the
+    platforms each feature has been verified on, see <a href="{{root}}docs/roadmap/">Roadmap &amp; status</a>.</p>
+</div>
+
+<h3>Installer options</h3>
+<p>To pass options to the shell installer, run it with <code>sh -s --</code>. Each option also has an
+  environment variable, which <code>install.ps1</code> reads too.</p>
+<pre><code><span class="p">$ </span>curl -fsSL https://arkits.github.io/moonlight-rs/install.sh | sh -s -- --bin-dir /usr/local/bin</code></pre>
+<table>
+  <thead><tr><th>Option</th><th>Variable</th><th>Default</th></tr></thead>
+  <tbody>
+    <tr><td><code>--dir DIR</code></td><td><code>MOONLIGHT_INSTALL_DIR</code></td><td><code>~/.local/share/moonlight-rs</code>; on Windows <code>%LOCALAPPDATA%\Programs\moonlight-rs</code></td></tr>
+    <tr><td><code>--bin-dir DIR</code></td><td><code>MOONLIGHT_BIN_DIR</code></td><td><code>~/.local/bin</code> (not used on Windows, which adds <code>--dir</code> to <code>PATH</code>)</td></tr>
+    <tr><td><code>--version TAG</code></td><td><code>MOONLIGHT_VERSION</code></td><td><code>nightly</code></td></tr>
+    <tr><td><code>--uninstall</code></td><td><code>MOONLIGHT_UNINSTALL=1</code></td><td></td></tr>
+  </tbody>
+</table>
+
+<h2>Download manually</h2>
+<p>The same archives are attached to the <a href="https://github.com/arkits/moonlight-rs/releases/tag/nightly">nightly release</a>:</p>
+<table>
+  <thead><tr><th>Platform</th><th>Archive</th><th>Includes</th></tr></thead>
+  <tbody>
+    <tr><td>macOS, Apple silicon</td><td><a href="https://github.com/arkits/moonlight-rs/releases/download/nightly/moonlight-rs-macos-arm64.tar.gz">moonlight-rs-macos-arm64.tar.gz</a></td><td>FFmpeg, Opus and their dependencies in <code>libs/</code></td></tr>
+    <tr><td>Windows, x86_64</td><td><a href="https://github.com/arkits/moonlight-rs/releases/download/nightly/moonlight-rs-windows-x86_64.zip">moonlight-rs-windows-x86_64.zip</a></td><td>FFmpeg DLLs</td></tr>
+    <tr><td>Linux, x86_64</td><td><a href="https://github.com/arkits/moonlight-rs/releases/download/nightly/moonlight-rs-linux-x86_64.tar.gz">moonlight-rs-linux-x86_64.tar.gz</a></td><td>Binaries only; uses system libraries</td></tr>
+  </tbody>
+</table>
+<div class="tabs">
+  <div role="tablist" aria-label="Platform">
+    <button role="tab" type="button" data-tab="macos" aria-controls="manual-macos" aria-selected="true">macOS</button>
+    <button role="tab" type="button" data-tab="windows" aria-controls="manual-windows" aria-selected="false" tabindex="-1">Windows</button>
+    <button role="tab" type="button" data-tab="linux" aria-controls="manual-linux" aria-selected="false" tabindex="-1">Linux</button>
+  </div>
+  <div role="tabpanel" id="manual-macos">
+    <p>Keep the binaries next to their <code>libs/</code> folder. A browser download is quarantined, and macOS
+      refuses to open unsigned binaries with that flag, so clear it after extracting:</p>
+    <pre><code><span class="p">$ </span>tar -xzf moonlight-rs-macos-arm64.tar.gz
+<span class="p">$ </span>xattr -dr com.apple.quarantine moonlight-rs-macos-arm64
+<span class="p">$ </span>./moonlight-rs-macos-arm64/moonlight</code></pre>
+  </div>
+  <div role="tabpanel" id="manual-windows" hidden>
+    <p>Extract the zip anywhere and run <code>moonlight.exe</code> (client) or <code>moonlight-host-app.exe</code>
+      (host). Keep the DLLs in the same folder. SmartScreen may warn about an unrecognised app; choose
+      <strong>More info → Run anyway</strong>.</p>
+  </div>
+  <div role="tabpanel" id="manual-linux" hidden>
+    <pre><code><span class="p">$ </span>tar -xzf moonlight-rs-linux-x86_64.tar.gz
+<span class="p">$ </span>./moonlight-rs-linux-x86_64/moonlight</code></pre>
+  </div>
+</div>
+<p>To verify a download, fetch <a href="https://github.com/arkits/moonlight-rs/releases/download/nightly/SHA256SUMS">SHA256SUMS</a>
+  into the same folder and run <code>sha256sum -c SHA256SUMS --ignore-missing</code>
+  (<code>shasum -a 256 -c</code> on macOS).</p>
+
+<h2>Runtime requirements</h2>
+<ul>
+  <li><strong>macOS:</strong> Apple silicon; there's no Intel build yet. The host needs <strong>Screen Recording</strong>
+    and <strong>Accessibility</strong> permissions (System Settings → Privacy &amp; Security). When you run it from a
+    terminal, grant them to the terminal app.</li>
+  <li><strong>Windows:</strong> 64-bit Windows. Virtual gamepads on the host need
+    <a href="https://github.com/nefarius/ViGEmBus/releases">ViGEmBus</a>.</li>
+  <li><strong>Linux:</strong> FFmpeg 7 (<code>libavcodec.so.61</code>), ALSA, Opus, libudev, libXtst, xkbcommon and
+    a Vulkan driver. On Debian 13 or Ubuntu 25.04 and newer:
+    <pre><code><span class="p">$ </span>sudo apt install libavcodec61 libavformat61 libavdevice61 libswscale8 libasound2t64 libopus0 \
+    libudev1 libxtst6 libxkbcommon-x11-0 libvulkan1</code></pre>
+    Host gamepads need write access to <code>/dev/uinput</code>. On older distributions,
+    <a href="#build-from-source">build from source</a> against the FFmpeg you have.</li>
+</ul>
+
+<h2>Update</h2>
+<p>Run the install command again. It replaces the previous build in place and keeps your settings and paired
+  hosts. Quit the client and host first. The nightly tag always points at the newest successful build of
+  <code>main</code>. Its <a href="https://github.com/arkits/moonlight-rs/releases/tag/nightly">release notes</a> name
+  the commit it was built from.</p>
+
+<h2>Uninstall</h2>
+<pre><code><span class="p">$ </span>curl -fsSL https://arkits.github.io/moonlight-rs/install.sh | sh -s -- --uninstall</code></pre>
+<pre><code><span class="p">&gt; </span>$env:MOONLIGHT_UNINSTALL = 1; irm https://arkits.github.io/moonlight-rs/install.ps1 | iex</code></pre>
+<p>This removes the binaries, the commands, and on Windows the <code>PATH</code> entry and Start menu shortcuts.
+  It leaves your settings and pairings in place. To remove those too, delete the folders listed under
+  <a href="#where-state-lives">Where state lives</a>. If you turned on <strong>Start at login</strong> in the host
+  app, turn it off before you uninstall.</p>
+
+<h2>Build from source</h2>
+<p>The Rust toolchain is pinned in <code>rust-toolchain.toml</code>, so <a href="https://rustup.rs">rustup</a>
+  installs the right version the first time you build.</p>
 <pre><code><span class="p">$ </span>git clone https://github.com/arkits/moonlight-rs
 <span class="p">$ </span>cd moonlight-rs</code></pre>
 
-<h2>Platform requirements</h2>
+<h3>Build requirements</h3>
 <div class="tabs">
   <div role="tablist" aria-label="Platform">
     <button role="tab" type="button" data-tab="macos" aria-controls="req-macos" aria-selected="true">macOS</button>
@@ -18,14 +143,12 @@
     <p>To precompile the shaders instead, install the Metal toolchain and build without default features:</p>
     <pre><code><span class="p">$ </span>xcodebuild -downloadComponent MetalToolchain
 <span class="p">$ </span>cargo build --release --no-default-features</code></pre>
-    <p>The host needs <strong>Screen Recording</strong> and <strong>Accessibility</strong> permissions
-      (System Settings → Privacy &amp; Security).</p>
   </div>
   <div role="tabpanel" id="req-windows" hidden>
     <ul>
       <li><strong>FFmpeg 7.1 or newer</strong> development libraries (FFmpeg 9 is supported), found through
-        <code>FFMPEG_DIR</code> or pkg-config.</li>
-      <li>Virtual gamepads on the host need <a href="https://github.com/nefarius/ViGEmBus/releases">ViGEmBus</a>.</li>
+        <code>FFMPEG_DIR</code> or pkg-config. CI uses the BtbN shared GPL builds.</li>
+      <li>LLVM, for bindgen (<code>LIBCLANG_PATH</code>), and CMake, for the bundled Opus.</li>
     </ul>
     <pre><code><span class="p">&gt; </span>$env:FFMPEG_DIR = "C:\path\to\ffmpeg"
 <span class="p">&gt; </span>cargo build --release</code></pre>
@@ -38,19 +161,15 @@
     libasound2-dev libopus-dev libudev-dev \
     libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
     libxtst-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev</code></pre>
-    <p>Host gamepads need write access to <code>/dev/uinput</code>.</p>
   </div>
 </div>
 
-<h2>Build and run</h2>
-<h3>Client</h3>
-<pre><code><span class="p">$ </span>cargo run -p moonlight-app --release           <span class="c"># binary: target/release/moonlight</span></code></pre>
+<h3>Build and run</h3>
+<pre><code><span class="p">$ </span>cargo run -p moonlight-app --release           <span class="c"># client; binary: target/release/moonlight</span>
+<span class="p">$ </span>cargo run -p moonlight-host-app --release      <span class="c"># host desktop app</span>
+<span class="p">$ </span>cargo run -p moonlight-host --release          <span class="c"># headless host CLI</span></code></pre>
 <p>To skip the UI and go straight into a stream on an already-paired host, pass the host name or IP and the app title:</p>
 <pre><code><span class="p">$ </span>cargo run -p moonlight-app --release -- stream MyPC Desktop</code></pre>
-
-<h3>Host</h3>
-<pre><code><span class="p">$ </span>cargo run -p moonlight-host-app --release      <span class="c"># desktop app</span>
-<span class="p">$ </span>cargo run -p moonlight-host --release          <span class="c"># headless CLI</span></code></pre>
 
 <div class="callout">
   <span class="t">Use --release for streaming</span>
@@ -58,13 +177,18 @@
     headroom at high frame rates.</p>
 </div>
 
-<h2>Run the tests</h2>
-<pre><code><span class="p">$ </span>cargo test --workspace</code></pre>
-<p>More checks, including Docker-based Linux and Windows builds, are in <a href="{{root}}docs/development/">Development</a>.</p>
+<p>Run the tests with <code>cargo test --workspace</code>. More checks, including Docker-based Linux and Windows
+  builds, are in <a href="{{root}}docs/development/">Development</a>.</p>
 
 <h2>Where state lives</h2>
-<p>The client keeps its identity, paired hosts and settings in <code>state.json</code> in the platform data
-  directory (mode 0600), for example <code>~/Library/Application Support/com.moonlight-rs.Moonlight/</code> on macOS.
-  Set <code>MOONLIGHT_STATE</code> to use a different file.</p>
-<p>The host keeps its state, including custom apps, in <code>host.json</code> in the platform config directory,
-  or wherever <code>MOONLIGHT_HOST_STATE</code> points.</p>
+<p>The client keeps its identity, paired hosts and settings in <code>state.json</code> (mode 0600). The host keeps
+  its identity, paired clients and custom apps in <code>host.json</code>.</p>
+<table>
+  <thead><tr><th></th><th>Client</th><th>Host</th></tr></thead>
+  <tbody>
+    <tr><td>macOS</td><td><code>~/Library/Application Support/com.moonlight-rs.Moonlight/</code></td><td><code>~/Library/Application Support/com.moonlight-rs.MoonlightHost/</code></td></tr>
+    <tr><td>Windows</td><td><code>%APPDATA%\moonlight-rs\Moonlight\config\</code></td><td><code>%APPDATA%\moonlight-rs\MoonlightHost\config\</code></td></tr>
+    <tr><td>Linux</td><td><code>~/.config/moonlight/</code></td><td><code>~/.config/moonlighthost/</code></td></tr>
+    <tr><td>Override</td><td><code>MOONLIGHT_STATE</code></td><td><code>MOONLIGHT_HOST_STATE</code></td></tr>
+  </tbody>
+</table>
