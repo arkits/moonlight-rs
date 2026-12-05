@@ -30,7 +30,7 @@ NAME = "moonlight-rs"
 NAV = [
     ("Start here", [
         ("", "Introduction", "What moonlight-rs is, what works today, and where to go next."),
-        ("installation", "Installation", "Build the client and host from source on macOS, Windows and Linux."),
+        ("installation", "Installation", "Install nightly builds with one command, download them by hand, or build from source."),
         ("first-stream", "Your first stream", "Run a host, pair a client and start streaming in a few minutes."),
     ]),
     ("Client", [
@@ -258,6 +258,10 @@ def build():
     css = OUT / "assets" / "style.css"
     css.write_text(minify_css(css.read_text()))
     (OUT / ".nojekyll").write_text("")
+    # The installers are served from the site root:
+    #   curl -fsSL https://arkits.github.io/moonlight-rs/install.sh | sh
+    for script in ("install.sh", "install.ps1"):
+        shutil.copy(SITE.parent / "scripts" / script, OUT / script)
 
     flat = [(s, t, d, g) for g, items in NAV for s, t, d in items]
     for i in range(len(flat)):

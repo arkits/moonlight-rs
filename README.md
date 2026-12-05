@@ -27,7 +27,25 @@ host share one implementation. Protocol notes and the roadmap are in
 HDR10 works end to end on macOS (VideoToolbox Main10 in both directions, EDR rendering). HDR on
 Windows/Linux clients and NVENC Main10 on a real HDR desktop haven't been verified yet.
 
-## Quick start
+## Install
+
+Every green build of `main` is published as the
+[nightly release](https://github.com/arkits/moonlight-rs/releases/tag/nightly), for macOS
+(Apple silicon), Windows (x86_64) and Linux (x86_64). To install it, or update an existing install:
+
+```sh
+curl -fsSL https://arkits.github.io/moonlight-rs/install.sh | sh     # macOS, Linux
+```
+
+```powershell
+irm https://arkits.github.io/moonlight-rs/install.ps1 | iex          # Windows (PowerShell)
+```
+
+This installs `moonlight` (client), `moonlight-host-app` (host desktop app) and `moonlight-host`
+(headless host). Manual downloads, runtime requirements and uninstalling are covered in the
+[installation docs](https://arkits.github.io/moonlight-rs/docs/installation/).
+
+## Build from source
 
 The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it automatically.
 

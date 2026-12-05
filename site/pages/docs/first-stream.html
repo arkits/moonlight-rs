@@ -1,20 +1,25 @@
 <p>This walks through streaming one machine to another with both halves of moonlight-rs. If you already run
-  Sunshine, skip to step 3: the client talks to it the same way.</p>
+  Sunshine, skip to step 2: the client talks to it the same way.</p>
+<p>Install moonlight-rs on both machines first. On macOS and Linux:</p>
+<pre><code><span class="p">$ </span>curl -fsSL https://arkits.github.io/moonlight-rs/install.sh | sh</code></pre>
+<p>On Windows, run <code>irm https://arkits.github.io/moonlight-rs/install.ps1 | iex</code> in PowerShell. See
+  <a href="{{root}}docs/installation/">Installation</a> for manual downloads. If you're working from a source
+  checkout, use <code>cargo run -p &lt;crate&gt; --release --</code> in place of each command below.</p>
 
 <ol class="steps">
   <li><strong>Start a host</strong>
     <p>On the machine you want to stream <em>from</em>, start the host. The desktop app shows status, pairing
       prompts and live session stats; the CLI is the same host without a window.</p>
-    <pre><code><span class="p">$ </span>cargo run -p moonlight-host-app --release
+    <pre><code><span class="p">$ </span>moonlight-host-app
 <span class="c"># or, headless:</span>
-<span class="p">$ </span>cargo run -p moonlight-host --release</code></pre>
+<span class="p">$ </span>moonlight-host</code></pre>
     <p>On macOS, grant Screen Recording and Accessibility when asked. To check the pipeline before granting
       anything, stream a test pattern and a 440 Hz tone instead of the screen:</p>
-    <pre><code><span class="p">$ </span>cargo run -p moonlight-host --release -- --capture test --audio tone</code></pre>
+    <pre><code><span class="p">$ </span>moonlight-host --capture test --audio tone</code></pre>
   </li>
   <li><strong>Start the client</strong>
     <p>On the machine you want to stream <em>to</em>:</p>
-    <pre><code><span class="p">$ </span>cargo run -p moonlight-app --release</code></pre>
+    <pre><code><span class="p">$ </span>moonlight</code></pre>
     <p>Hosts on the local network appear through mDNS. If yours doesn't, add it by IP address. A sleeping host
       that supports it can be woken with Wake-on-LAN.</p>
   </li>
