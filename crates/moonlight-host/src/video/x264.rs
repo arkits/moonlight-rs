@@ -283,7 +283,16 @@ mod tests {
     /// the client asks for them to be invalidated before frame 8. Returns each
     /// frame's access unit, whether it was a keyframe / recovery frame, and the
     /// source luma the encoder saw.
-    fn encode(invalidate: bool) -> Vec<(u32, Vec<u8>, bool, bool, Vec<u8>)> {
+    struct Encoded {
+        index: u32,
+        au: Vec<u8>,
+        keyframe: bool,
+        recovery: bool,
+        /// The luma the encoder was given.
+        source: Vec<u8>,
+    }
+
+    fn encode(invalidate: bool) -> Vec<Encoded> {
         let cfg = EncoderConfig { codec: Codec::H264, width: W, height: H, fps: 60, bitrate_kbps: 4000, color: Colorimetry::from_csc_mode(0), max_ref_frames: 0 };
         let mut enc = X264Encoder::open(cfg).unwrap();
         assert!(enc.supports_rfi());
@@ -295,7 +304,7 @@ mod tests {
             let mut got = None;
             unsafe { enc.encode_av(frame, index, req, &mut |f| got = Some((f.data.to_vec(), f.keyframe, f.recovery))).unwrap() };
             let (au, key, rec) = got.expect("zerolatency gives one frame out per frame in");
-            out.push((index, au, key, rec, unsafe { luma(enc.yuv) }));
+            out.push(Encoded { index, au, keyframe: key, recovery: rec, source: unsafe { luma(enc.yuv) } });
         }
         out
     }
@@ -303,14 +312,14 @@ mod tests {
     #[test]
     fn recovers_from_loss_without_a_keyframe() {
         let frames = encode(true);
-        let keyframes: Vec<u32> = frames.iter().filter(|f| f.2).map(|f| f.0).collect();
+        let keyframes: Vec<u32> = frames.iter().filter(|f| f.keyframe).map(|f| f.index).collect();
         assert_eq!(keyframes, vec![1], "only the first frame is a keyframe");
-        let recovery: Vec<u32> = frames.iter().filter(|f| f.3).map(|f| f.0).collect();
+        let recovery: Vec<u32> = frames.iter().filter(|f| f.recovery).map(|f| f.index).collect();
         assert_eq!(recovery, vec![8]);
 
         // The client decodes everything except the lost frames 6 and 7.
         let mut dec = Decoder::new();
-        for (index, au, _, _, src) in &frames {
+        for Encoded { index, au, source: src, .. } in &frames {
             if (6..=7).contains(index) {
                 continue;
             }
@@ -326,7 +335,7 @@ mod tests {
         let frames = encode(false);
         let mut dec = Decoder::new();
         let mut worst: f64 = 0.0;
-        for (index, au, _, _, src) in &frames {
+        for Encoded { index, au, source: src, .. } in &frames {
             if (6..=7).contains(index) {
                 continue;
             }
