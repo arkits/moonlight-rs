@@ -1,5 +1,6 @@
 //! Linux input injection: keyboard and mouse through XTest (X11 / XWayland),
-//! gamepads as virtual Xbox 360 pads through `/dev/uinput`.
+//! gamepads as virtual Xbox 360 pads through `/dev/uinput`, with rumble: games'
+//! force-feedback effects are sent back to the client.
 
 use std::collections::HashMap;
 use std::ffi::c_int;
@@ -7,10 +8,13 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 
+use crossbeam_channel::Sender;
 use x11_dl::{xlib, xtest};
 
-use super::{GamepadState, InputEvent, Injector};
+use super::{Feedback, GamepadState, InputEvent, Injector};
 
 pub struct LinuxInjector {
     xlib: xlib::Xlib,
@@ -22,19 +26,20 @@ pub struct LinuxInjector {
     spares: Option<Vec<u8>>,
     /// `(keysym, keycode)` currently mapped onto spare keycodes, oldest first.
     remapped: Vec<(u64, u8)>,
+    feedback: Sender<Feedback>,
 }
 
 unsafe impl Send for LinuxInjector {}
 
 impl LinuxInjector {
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new(feedback: Sender<Feedback>) -> anyhow::Result<Self> {
         let xlib = xlib::Xlib::open().map_err(|e| anyhow::anyhow!("libX11: {e}"))?;
         let xtest = xtest::Xf86vmode::open().map_err(|e| anyhow::anyhow!("libXtst: {e}"))?;
         let display = unsafe { (xlib.XOpenDisplay)(std::ptr::null()) };
         if display.is_null() {
             anyhow::bail!("cannot open X display (is DISPLAY set?)");
         }
-        Ok(Self { xlib, xtest, display, scroll: 0, hscroll: 0, pads: HashMap::new(), spares: None, remapped: Vec::new() })
+        Ok(Self { xlib, xtest, display, scroll: 0, hscroll: 0, pads: HashMap::new(), spares: None, remapped: Vec::new(), feedback })
     }
 
     /// Type one character: through its key when the layout has one (with Shift
@@ -227,12 +232,14 @@ impl Injector for LinuxInjector {
                 }
             }
             InputEvent::GamepadArrival { index } => {
-                self.pads.entry(index).or_insert_with(|| Gamepad::create(index).map_err(|e| tracing::warn!("virtual gamepad: {e:#}")).ok());
+                let feedback = &self.feedback;
+                self.pads.entry(index).or_insert_with(|| Gamepad::create(index, feedback.clone()).map_err(|e| tracing::warn!("virtual gamepad: {e:#}")).ok());
             }
             InputEvent::Gamepad(s) => {
                 // Controllers whose bit left the mask were unplugged.
                 self.pads.retain(|i, _| s.active_mask & (1 << i) != 0);
-                let pad = self.pads.entry(s.index).or_insert_with(|| Gamepad::create(s.index).map_err(|e| tracing::warn!("virtual gamepad: {e:#}")).ok());
+                let feedback = &self.feedback;
+                let pad = self.pads.entry(s.index).or_insert_with(|| Gamepad::create(s.index, feedback.clone()).map_err(|e| tracing::warn!("virtual gamepad: {e:#}")).ok());
                 if let Some(p) = pad {
                     p.update(&s);
                 }
@@ -316,6 +323,26 @@ const UI_SET_KEYBIT: u64 = 0x4004_5565;
 const UI_SET_ABSBIT: u64 = 0x4004_5567;
 const UI_DEV_CREATE: u64 = 0x5501;
 const UI_DEV_DESTROY: u64 = 0x5502;
+const EV_FF: u16 = 0x15;
+const EV_UINPUT: u16 = 0x0101;
+const FF_RUMBLE: u16 = 0x50;
+const FF_GAIN: u16 = 0x60;
+const UI_FF_UPLOAD: u16 = 1;
+const UI_FF_ERASE: u16 = 2;
+/// Effects a game can have uploaded at once.
+const FF_EFFECTS_MAX: u32 = 16;
+
+/// `_IOC(dir, type, nr, size)` (asm-generic layout, used by x86 and arm).
+const fn ioc(dir: u64, ty: u8, nr: u8, size: usize) -> u64 {
+    (dir << 30) | ((size as u64) << 16) | ((ty as u64) << 8) | nr as u64
+}
+const IOC_W: u64 = 1;
+const IOC_RW: u64 = 3;
+const UI_SET_FFBIT: u64 = ioc(IOC_W, b'U', 107, size_of::<c_int>());
+const UI_BEGIN_FF_UPLOAD: u64 = ioc(IOC_RW, b'U', 200, size_of::<libc::uinput_ff_upload>());
+const UI_END_FF_UPLOAD: u64 = ioc(IOC_W, b'U', 201, size_of::<libc::uinput_ff_upload>());
+const UI_BEGIN_FF_ERASE: u64 = ioc(IOC_RW, b'U', 202, size_of::<libc::uinput_ff_erase>());
+const UI_END_FF_ERASE: u64 = ioc(IOC_W, b'U', 203, size_of::<libc::uinput_ff_erase>());
 
 /// Moonlight button bit → Linux key code (Xbox 360 layout, as xpad reports it).
 const BUTTONS: [(u32, u16); 11] = [
@@ -358,19 +385,27 @@ unsafe extern "C" {
 struct Gamepad {
     file: File,
     last: GamepadState,
+    /// Dropping this end wakes the rumble thread and ends it.
+    wake: Option<UnixStream>,
+    rumble: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Gamepad {
-    fn create(index: u8) -> anyhow::Result<Self> {
-        let file = OpenOptions::new().write(true).custom_flags(0o4000 /* O_NONBLOCK */).open("/dev/uinput").map_err(|e| anyhow::anyhow!("/dev/uinput: {e} (add the user to the input group)"))?;
+    fn create(index: u8, feedback: Sender<Feedback>) -> anyhow::Result<Self> {
+        // Read access too: force-feedback requests arrive as events on this fd.
+        let file = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open("/dev/uinput").map_err(|e| anyhow::anyhow!("/dev/uinput: {e} (add the user to the input group)"))?;
         let fd = file.as_raw_fd();
         let mut dev: UinputUserDev = unsafe { std::mem::zeroed() };
         let name = format!("Moonlight Host Pad {}", index + 1);
         dev.name[..name.len()].copy_from_slice(name.as_bytes());
         dev.id = InputId { bustype: 0x03, vendor: 0x045e, product: 0x028e, version: 0x110 };
+        dev.ff_effects_max = FF_EFFECTS_MAX;
         unsafe {
             ioctl(fd, UI_SET_EVBIT, EV_KEY as c_int);
             ioctl(fd, UI_SET_EVBIT, EV_ABS as c_int);
+            ioctl(fd, UI_SET_EVBIT, EV_FF as c_int);
+            ioctl(fd, UI_SET_FFBIT, FF_RUMBLE as c_int);
+            ioctl(fd, UI_SET_FFBIT, FF_GAIN as c_int);
             for (_, code) in BUTTONS {
                 ioctl(fd, UI_SET_KEYBIT, code as c_int);
             }
@@ -390,7 +425,12 @@ impl Gamepad {
             anyhow::bail!("UI_DEV_CREATE failed: {}", std::io::Error::last_os_error());
         }
         tracing::info!(index, "virtual gamepad created");
-        Ok(Self { file, last: GamepadState::default() })
+        let (wake, woken) = UnixStream::pair()?;
+        let rumble = {
+            let file = file.try_clone()?;
+            std::thread::Builder::new().name("host-uinput-rumble".into()).spawn(move || Rumble::new(index, feedback).run(&file, &woken))?
+        };
+        Ok(Self { file, last: GamepadState::default(), wake: Some(wake), rumble: Some(rumble) })
     }
 
     fn emit(&self, buf: &mut Vec<u8>, kind: u16, code: u16, value: i32) {
@@ -432,6 +472,314 @@ impl Gamepad {
 
 impl Drop for Gamepad {
     fn drop(&mut self) {
+        // Closing our end hangs up the thread's poll at once, so the join doesn't wait.
+        drop(self.wake.take());
+        if let Some(t) = self.rumble.take() {
+            let _ = t.join();
+        }
         unsafe { ioctl(self.file.as_raw_fd(), UI_DEV_DESTROY) };
+    }
+}
+
+/// One uploaded rumble effect.
+#[derive(Clone, Copy)]
+struct Effect {
+    strong: u16,
+    weak: u16,
+    /// Play time per repetition; 0 = until stopped.
+    length: Duration,
+    delay: Duration,
+}
+
+/// Serves a virtual pad's force-feedback requests: effect uploads and erasures
+/// (a handshake with the kernel while the game's ioctl waits), and play / stop.
+/// Whenever the combined motor strengths change, the client is told.
+struct Rumble {
+    index: u8,
+    feedback: Sender<Feedback>,
+    effects: HashMap<i16, Effect>,
+    /// Effects playing: when each starts (after its delay) and stops (`None`: until stopped).
+    playing: HashMap<i16, (Instant, Option<Instant>)>,
+    gain: u32,
+    sent: (u16, u16),
+}
+
+impl Rumble {
+    fn new(index: u8, feedback: Sender<Feedback>) -> Self {
+        Self { index, feedback, effects: HashMap::new(), playing: HashMap::new(), gain: 0xFFFF, sent: (0, 0) }
+    }
+
+    fn run(mut self, file: &File, wake: &UnixStream) {
+        let fd = file.as_raw_fd();
+        let mut ev: libc::input_event = unsafe { std::mem::zeroed() };
+        loop {
+            // Wake for the next effect to start or run out (at least every 100 ms), or
+            // when the pad is dropped (its end of `wake` hangs up).
+            let now = Instant::now();
+            let next = self.playing.values().flat_map(|&(start, until)| [Some(start).filter(|&s| s > now), until]).flatten();
+            let wait = next.map(|t| t.saturating_duration_since(now)).min().unwrap_or(Duration::from_millis(100)).min(Duration::from_millis(100));
+            let mut pfds = [libc::pollfd { fd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: wake.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+            // SAFETY: two valid pollfds.
+            let ready = unsafe { libc::poll(pfds.as_mut_ptr(), 2, wait.as_millis().max(1) as c_int) };
+            if ready > 0 && pfds[1].revents != 0 {
+                break;
+            }
+            if ready > 0 {
+                loop {
+                    // SAFETY: reads at most one input_event into `ev`.
+                    let n = unsafe { libc::read(fd, (&mut ev as *mut libc::input_event).cast(), size_of::<libc::input_event>()) };
+                    if n != size_of::<libc::input_event>() as isize {
+                        break;
+                    }
+                    self.handle(fd, &ev);
+                }
+            }
+            self.expire(Instant::now());
+            self.report();
+        }
+        if self.sent != (0, 0) {
+            let _ = self.feedback.send(Feedback::Rumble { index: self.index, low: 0, high: 0 });
+        }
+    }
+
+    fn handle(&mut self, fd: c_int, ev: &libc::input_event) {
+        match (ev.type_, ev.code) {
+            (EV_UINPUT, UI_FF_UPLOAD) => {
+                // SAFETY: zero is valid for these plain C structs; the kernel fills them.
+                let mut up: libc::uinput_ff_upload = unsafe { std::mem::zeroed() };
+                up.request_id = ev.value as u32;
+                if unsafe { ioctl(fd, UI_BEGIN_FF_UPLOAD, &mut up) } < 0 {
+                    return tracing::debug!("UI_BEGIN_FF_UPLOAD: {}", std::io::Error::last_os_error());
+                }
+                up.retval = match rumble_effect(&up.effect) {
+                    Some(e) => {
+                        self.effects.insert(up.effect.id, e);
+                        0
+                    }
+                    None => -libc::EINVAL,
+                };
+                unsafe { ioctl(fd, UI_END_FF_UPLOAD, &up) };
+            }
+            (EV_UINPUT, UI_FF_ERASE) => {
+                let mut er: libc::uinput_ff_erase = unsafe { std::mem::zeroed() };
+                er.request_id = ev.value as u32;
+                if unsafe { ioctl(fd, UI_BEGIN_FF_ERASE, &mut er) } < 0 {
+                    return tracing::debug!("UI_BEGIN_FF_ERASE: {}", std::io::Error::last_os_error());
+                }
+                self.effects.remove(&(er.effect_id as i16));
+                self.playing.remove(&(er.effect_id as i16));
+                er.retval = 0;
+                unsafe { ioctl(fd, UI_END_FF_ERASE, &er) };
+            }
+            (EV_FF, FF_GAIN) => self.gain = (ev.value as u32).min(0xFFFF),
+            (EV_FF, id) => self.play(id as i16, ev.value, Instant::now()),
+            _ => {}
+        }
+    }
+
+    /// `count` repetitions of effect `id` (0 stops it).
+    fn play(&mut self, id: i16, count: i32, now: Instant) {
+        match self.effects.get(&id) {
+            Some(e) if count > 0 => {
+                let start = now + e.delay;
+                let until = (!e.length.is_zero()).then(|| start + e.length * count as u32);
+                self.playing.insert(id, (start, until));
+            }
+            _ => {
+                self.playing.remove(&id);
+            }
+        }
+    }
+
+    fn expire(&mut self, now: Instant) {
+        self.playing.retain(|_, (_, until)| until.is_none_or(|t| t > now));
+    }
+
+    /// Combined strengths of the effects playing at `now` (past their delay), scaled by the gain.
+    fn strengths(&self, now: Instant) -> (u16, u16) {
+        let (mut strong, mut weak) = (0u32, 0u32);
+        for (id, &(start, _)) in &self.playing {
+            if start > now {
+                continue;
+            }
+            if let Some(e) = self.effects.get(id) {
+                strong += e.strong as u32;
+                weak += e.weak as u32;
+            }
+        }
+        let scale = |v: u32| (v.min(0xFFFF) * self.gain / 0xFFFF) as u16;
+        (scale(strong), scale(weak))
+    }
+
+    fn report(&mut self) {
+        let now = self.strengths(Instant::now());
+        if now != self.sent {
+            self.sent = now;
+            let _ = self.feedback.send(Feedback::Rumble { index: self.index, low: now.0, high: now.1 });
+        }
+    }
+}
+
+/// The strong / weak magnitudes and timing of an `FF_RUMBLE` effect.
+fn rumble_effect(e: &libc::ff_effect) -> Option<Effect> {
+    if e.type_ != FF_RUMBLE {
+        return None;
+    }
+    // `struct ff_rumble_effect { u16 strong_magnitude; u16 weak_magnitude; }` at the union's start.
+    let u = e.u[0].to_ne_bytes();
+    Some(Effect {
+        strong: u16::from_ne_bytes([u[0], u[1]]),
+        weak: u16::from_ne_bytes([u[2], u[3]]),
+        length: Duration::from_millis(e.replay.length as u64),
+        delay: Duration::from_millis(e.replay.delay as u64),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn effect(strong: u16, weak: u16, length_ms: u64) -> Effect {
+        Effect { strong, weak, length: Duration::from_millis(length_ms), delay: Duration::ZERO }
+    }
+
+    #[test]
+    fn effects_combine_scale_and_expire() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut r = Rumble::new(2, tx);
+        r.effects.insert(0, effect(0x8000, 0x1000, 100));
+        r.effects.insert(1, effect(0x9000, 0, 0));
+        let t0 = Instant::now();
+        r.play(0, 1, t0);
+        r.report();
+        assert_eq!(rx.try_recv(), Ok(Feedback::Rumble { index: 2, low: 0x8000, high: 0x1000 }));
+        r.play(1, 1, t0);
+        r.report();
+        assert_eq!(rx.try_recv(), Ok(Feedback::Rumble { index: 2, low: 0xFFFF, high: 0x1000 }), "saturates");
+        r.gain = 0x8000;
+        r.report();
+        assert_eq!(rx.try_recv(), Ok(Feedback::Rumble { index: 2, low: 0x8000, high: 0x0800 }));
+        // Effect 0 runs out after 100 ms; effect 1 (length 0) plays until stopped.
+        r.expire(t0 + Duration::from_millis(150));
+        r.report();
+        assert_eq!(rx.try_recv(), Ok(Feedback::Rumble { index: 2, low: 0x4800, high: 0 }));
+        r.play(1, 0, t0);
+        r.report();
+        assert_eq!(rx.try_recv(), Ok(Feedback::Rumble { index: 2, low: 0, high: 0 }));
+        r.report();
+        assert!(rx.try_recv().is_err(), "unchanged strengths are not resent");
+    }
+
+    /// The request numbers linux/uinput.h gives on 64-bit targets.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn ioctl_numbers_match_the_kernel_headers() {
+        assert_eq!(UI_SET_FFBIT, 0x4004_556b);
+        assert_eq!(UI_BEGIN_FF_UPLOAD, 0xc068_55c8);
+        assert_eq!(UI_END_FF_UPLOAD, 0x4068_55c9);
+        assert_eq!(UI_BEGIN_FF_ERASE, 0xc00c_55ca);
+        assert_eq!(UI_END_FF_ERASE, 0x400c_55cb);
+    }
+
+    #[test]
+    fn repeats_extend_the_effect() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut r = Rumble::new(0, tx);
+        r.effects.insert(3, Effect { delay: Duration::from_millis(50), ..effect(1, 1, 100) });
+        let t0 = Instant::now();
+        r.play(3, 3, t0);
+        assert_eq!(r.strengths(t0 + Duration::from_millis(40)), (0, 0), "silent during the delay");
+        assert_eq!(r.strengths(t0 + Duration::from_millis(60)), (1, 1));
+        r.expire(t0 + Duration::from_millis(340));
+        assert!(r.playing.contains_key(&3));
+        r.expire(t0 + Duration::from_millis(360));
+        assert!(r.playing.is_empty());
+    }
+
+    /// Plays a rumble effect through the kernel's evdev interface, as a game does,
+    /// and checks it reaches the client side. Needs `/dev/uinput` (and root to
+    /// make the event node inside a container); skipped otherwise.
+    #[test]
+    fn game_rumble_reaches_the_client() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let pad = match Gamepad::create(6, tx) {
+            Ok(p) => p,
+            Err(e) => return eprintln!("skipped: {e:#}"),
+        };
+        let node = event_node("Moonlight Host Pad 7").expect("event node for the virtual pad");
+        let dev = OpenOptions::new().read(true).write(true).open(&node).expect("open event node");
+        let fd = dev.as_raw_fd();
+
+        // EVIOCSFF: upload a 150 ms rumble (strong 0x8000, weak 0x4000).
+        const EVIOCSFF: u64 = ioc(IOC_W, b'E', 0x80, size_of::<libc::ff_effect>());
+        const EVIOCRMFF: u64 = ioc(IOC_W, b'E', 0x81, size_of::<c_int>());
+        let mut eff: libc::ff_effect = unsafe { std::mem::zeroed() };
+        eff.type_ = FF_RUMBLE;
+        eff.id = -1;
+        eff.replay.length = 150;
+        let mut u = [0u8; 8];
+        u[..2].copy_from_slice(&0x8000u16.to_ne_bytes());
+        u[2..4].copy_from_slice(&0x4000u16.to_ne_bytes());
+        eff.u[0] = u64::from_ne_bytes(u);
+        assert!(unsafe { ioctl(fd, EVIOCSFF, &mut eff) } >= 0, "EVIOCSFF: {}", std::io::Error::last_os_error());
+        assert!(eff.id >= 0);
+
+        let play = |code: u16, value: i32| {
+            let mut ev: libc::input_event = unsafe { std::mem::zeroed() };
+            ev.type_ = EV_FF;
+            ev.code = code;
+            ev.value = value;
+            let bytes = unsafe { std::slice::from_raw_parts((&ev as *const libc::input_event).cast::<u8>(), size_of::<libc::input_event>()) };
+            (&dev).write_all(bytes).unwrap();
+        };
+        let wait = || rx.recv_timeout(Duration::from_secs(2)).expect("rumble feedback");
+        let started = Instant::now();
+        play(eff.id as u16, 1);
+        assert_eq!(wait(), Feedback::Rumble { index: 6, low: 0x8000, high: 0x4000 });
+        assert_eq!(wait(), Feedback::Rumble { index: 6, low: 0, high: 0 });
+        let ran = started.elapsed();
+        assert!(ran >= Duration::from_millis(140) && ran < Duration::from_millis(400), "ran {ran:?}");
+
+        // Gain halves the next play; stopping early ends it.
+        play(FF_GAIN, 0x8000);
+        play(eff.id as u16, 1);
+        assert_eq!(wait(), Feedback::Rumble { index: 6, low: 0x4000, high: 0x2000 });
+        play(eff.id as u16, 0);
+        assert_eq!(wait(), Feedback::Rumble { index: 6, low: 0, high: 0 });
+
+        // Erased effects no longer play.
+        assert!(unsafe { ioctl(fd, EVIOCRMFF, eff.id as libc::c_long) } >= 0, "EVIOCRMFF: {}", std::io::Error::last_os_error());
+        play(eff.id as u16, 1);
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(dev);
+        drop(pad);
+    }
+
+    /// `/dev/input/eventN` for the input device named `name`, creating the node
+    /// when the container's `/dev` lacks it.
+    fn event_node(name: &str) -> Option<std::path::PathBuf> {
+        for _ in 0..50 {
+            for entry in std::fs::read_dir("/sys/class/input").ok()?.flatten() {
+                let file = entry.file_name().to_string_lossy().into_owned();
+                if !file.starts_with("event") || std::fs::read_to_string(entry.path().join("device/name")).ok()?.trim() != name {
+                    continue;
+                }
+                let node = std::path::Path::new("/dev/input").join(&file);
+                if node.exists() {
+                    return Some(node);
+                }
+                let (major, minor) = std::fs::read_to_string(entry.path().join("dev")).ok()?.trim().split_once(':').map(|(a, b)| (a.parse().ok(), b.parse().ok()))?;
+                let tmp = std::env::temp_dir().join(format!("ml-{file}"));
+                let path = std::ffi::CString::new(tmp.to_str()?).ok()?;
+                let _ = std::fs::remove_file(&tmp);
+                // SAFETY: valid C string; creates a character device node.
+                if unsafe { libc::mknod(path.as_ptr(), libc::S_IFCHR | 0o600, libc::makedev(major?, minor?)) } == 0 {
+                    return Some(tmp);
+                }
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
     }
 }

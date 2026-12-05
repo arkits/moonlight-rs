@@ -146,7 +146,8 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
   Windows/Linux clients (the FFmpeg decode path is 8-bit).
 - Reference frame invalidation for AMF / QSV / x264 (needs their native APIs).
 - Linux zero-copy capture (KMS / PipeWire DMA-BUF) and VAAPI encoding.
-- Rumble from uinput pads on Linux and from the macOS HID pad (which itself needs Apple's
-  virtual-HID entitlement).
+- Rumble from the macOS virtual pad. Games only rumble controllers they recognise by
+  vendor and product ID, so the generic HID pad would have to present as a DualShock 4 or
+  Xbox pad; it also needs Apple's virtual-HID entitlement to exist at all.
 - X11 text input: the first off-layout Latin-1 character (e.g. é) is occasionally reported as
   NoSymbol by some clients right after the keycode remap.
