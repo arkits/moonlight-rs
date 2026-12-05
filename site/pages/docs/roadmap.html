@@ -27,6 +27,9 @@
   <li>Client: controller touchpads, motion sensors (at the rate the host asks for) and battery state, plus host LED
     colours and DualSense adaptive triggers, working with Sunshine</li>
   <li>Reference frame invalidation for software H.264 through libx264 directly</li>
+  <li>Reference frame invalidation for AMF and Quick Sync, driven directly with long-term references</li>
+  <li>Linux VAAPI encoding, and KMS capture mapped into VAAPI (zero-copy)</li>
+  <li>Rumble from the macOS virtual pad, which now presents as an Xbox Wireless Controller</li>
 </ol>
 
 <h2>Next</h2>
@@ -34,14 +37,15 @@
   <li>Host side of the extended controller input: a virtual DualShock 4 / DualSense that takes touchpad, motion and
     battery events, LED colours and adaptive triggers</li>
   <li>Touchscreen and pen capture in the client app (the protocol encoders exist)</li>
-  <li>Reference frame invalidation for AMF and QSV</li>
-  <li>Linux zero-copy capture (KMS or PipeWire DMA-BUF) and VAAPI encoding</li>
-  <li>Rumble from the macOS virtual pad (it would have to present as a controller games recognise)</li>
+  <li>PipeWire DMA-BUF capture without a patched FFmpeg (portal and libpipewire), and the cursor in KMS capture</li>
 </ul>
 
 <h2>Needs verification on real hardware</h2>
 <ul>
   <li>Windows HDR desktop → NVENC Main10</li>
+  <li>Direct AMF and Quick Sync encoders and their long-term-reference recovery</li>
+  <li>KMS → VAAPI capture and VAAPI encoding</li>
+  <li>The macOS Xbox pad and its rumble (needs a build with the virtual-HID entitlement)</li>
   <li>HDR on Windows and Linux clients (the FFmpeg decode path is 8-bit today)</li>
   <li>The AVX2 Reed-Solomon kernel outside CI</li>
 </ul>

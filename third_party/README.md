@@ -26,6 +26,12 @@ Copies of `gpui-unofficial`, `gpui-wgpu-gpui-unofficial`,
   EDR headroom; it switches back when no HDR surface is visible.
 - **nv-codec-headers**: `nvEncodeAPI.h` from FFmpeg's nv-codec-headers
   n12.0.16.1 (MIT), used to generate NVENC bindings for the host.
+- **amf**: AMD AMF public headers (`amf/public/include` `core/` and the encoder
+  components) from GPUOpen-LibrariesAndSDKs/AMF at 57ee0cf (MIT, `amf/LICENSE.txt`),
+  used to generate the Windows AMF bindings for the host's direct AMF encoder.
+- **vpl**: Intel oneVPL API headers (`api/vpl`, without `mfxvideo++.h` and
+  `preview/`) from intel/libvpl at ec718e8 (MIT, `vpl/LICENSE`), used to generate the
+  Quick Sync bindings for the host's direct QSV encoder.
 
 Status: type-checked for Linux and Windows (`scripts/*-check.sh`); not yet
 exercised on real Windows/Linux GPUs. `cargo run -p moonlight-app --example

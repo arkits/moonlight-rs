@@ -89,6 +89,13 @@ machines are sans-IO and tested end-to-end against each other, including the wro
     VideoToolbox fallback from low-latency to standard mode when the frame rate needs it
 12. ✅ Host video encryption (`SS_ENC_VIDEO`): every packet AES-GCM sealed behind a 32-byte
     prefix, requested from clients outside the local network by default (`--encrypt-video`)
+13. ✅ Direct AMF (Windows, `amfrt64.dll`) and Quick Sync (oneVPL / Media SDK, loaded at run time)
+    encoders with long-term-reference loss recovery (`video::ltr`: mark a frame four times a
+    second, predict from the newest one older than the loss); FFmpeg VAAPI encoders, with
+    KMS capture mapped and scaled in VAAPI (zero-copy) on Linux; the macOS virtual pad as an
+    Xbox Wireless Controller (Bluetooth layout) with rumble back to the client. Built against
+    vendored AMF and oneVPL headers (MIT), type-checked for Windows and Linux, and not yet run
+    on AMD / Intel / KMS hardware or an entitled Mac
 
 13. ✅ Browser client: the host serves an HTTPS page (47990) and streams to it over WebRTC
     (str0m, sans-IO, on its own thread; UDP 47992). Same capture, encoders and audio source as
@@ -162,10 +169,12 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
   CPU is not comparable across the send-thread change (sends moved to `host-video-send`).
 - HDR verification on real hardware: Windows HDR desktop → NVENC Main10 (untested), and HDR on
   Windows/Linux clients (the FFmpeg decode path is 8-bit).
-- Reference frame invalidation for AMF / QSV (needs their native APIs).
-- Linux zero-copy capture (KMS / PipeWire DMA-BUF) and VAAPI encoding.
-- Rumble from the macOS virtual pad. Games only rumble controllers they recognise by
-  vendor and product ID, so the generic HID pad would have to present as a DualShock 4 or
-  Xbox pad; it also needs Apple's virtual-HID entitlement to exist at all.
+- Hardware verification of the direct AMF and Quick Sync encoders (including whether each
+  GPU generation honours the LTR controls; they fall back to keyframes when the encoder
+  refuses them), KMS → VAAPI capture, and the macOS Xbox pad (needs the entitlement).
+- PipeWire capture without a patched FFmpeg: a portal + libpipewire DMA-BUF source of our own.
+  KMS capture doesn't include the hardware cursor.
+- Quick Sync takes system-memory frames, so on Windows it doesn't share the D3D11 capture
+  surfaces the way NVENC and AMF do; HDR (P010) and AV1 still go through FFmpeg's QSV.
 - X11 text input: the first off-layout Latin-1 character (e.g. é) is occasionally reported as
   NoSymbol by some clients right after the keycode remap.

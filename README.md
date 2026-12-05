@@ -212,8 +212,8 @@ the field to get a new one.
 | | Capture | Encode | Path to encoder |
 |---|---|---|---|
 | macOS | ScreenCaptureKit, scaled and converted to NV12/10-bit IOSurfaces by WindowServer (AVFoundation fallback) | VideoToolbox, driven directly | zero-copy |
-| Windows | DXGI desktop duplication + `scale_d3d11` on the GPU (`gdigrab` fallback) | direct NVENC; FFmpeg AMF / QSV / software | zero-copy with NVENC and AMF |
-| Linux | `x11grab` | direct NVENC (CUDA); FFmpeg AMF / QSV / x264 / x265 / SVT-AV1 | CPU colour conversion |
+| Windows | DXGI desktop duplication + `scale_d3d11` on the GPU (`gdigrab` fallback) | direct NVENC, AMF and Quick Sync; FFmpeg for the rest | zero-copy with NVENC and AMF |
+| Linux | `x11grab`; KMS (`--capture kms`, or by default on Wayland) mapped into VAAPI | direct NVENC (CUDA) and Quick Sync; FFmpeg VAAPI / x264 / x265 / SVT-AV1 | zero-copy from KMS to VAAPI; otherwise CPU colour conversion |
 
 - Capture runs on its own thread and only the newest frame is encoded. When the screen doesn't
   change, the last frame is re-sent at 4 fps so clients never see a dead stream.
@@ -224,10 +224,18 @@ the field to get a new one.
   encrypted RTSP, AES-CBC audio when the client asks for it, and AES-GCM video for clients
   outside the local network (`--encrypt-video`).
 - **Loss recovery:** VideoToolbox (long-term references), direct NVENC
-  (`NvEncInvalidateRefFrames`) and software H.264 through libx264 directly
+  (`NvEncInvalidateRefFrames`), direct AMF and Quick Sync (long-term references, marked
+  four times a second) and software H.264 through libx264 directly
   (`x264_encoder_invalidate_reference`) support reference frame invalidation. When a client
   reports lost frames, the next frame predicts from a reference the client is known to have. The
-  other encoders answer with a keyframe.
+  other encoders (FFmpeg's, VAAPI) answer with a keyframe.
+- **Linux capture:** `x11grab` by default on X11 (it draws the cursor). `--capture kms` reads
+  the scan-out buffer with `kmsgrab` and maps it into VAAPI, where it is scaled and converted
+  to NV12 for a VAAPI encoder without touching the CPU. KMS needs `CAP_SYS_ADMIN`
+  (`sudo setcap cap_sys_admin+ep moonlight-host`) and doesn't capture the hardware cursor.
+  On Wayland, `screen` tries PipeWire (only with an FFmpeg build that has `pipewiregrab`), then
+  KMS, then `x11grab`. `MOONLIGHT_HOST_RENDER_NODE` and `MOONLIGHT_HOST_KMS_DEVICE` (or
+  `--display /dev/dri/cardN`) pick the GPU.
 - **HDR:** HEVC Main10 with BT.2020/PQ from VideoToolbox (ScreenCaptureKit HDR on macOS 15+)
   and NVENC (10-bit desktop duplication). The host sends the HDR mode and metadata to the
   client.
@@ -246,7 +254,10 @@ repaired with keyframes.
   XTest on X11. On X11, characters missing from the keyboard layout are typed through
   temporarily remapped keycodes.
 - **Gamepads:** virtual Xbox 360 pads through uinput on Linux and through ViGEmBus on Windows,
-  both with rumble sent back to the client. On macOS a virtual HID gamepad needs Apple's
+  both with rumble sent back to the client. On macOS each pad presents as an Xbox Wireless
+  Controller over Bluetooth, in the report layout SDL and the GameController framework read,
+  and its rumble goes back to the client (`MOONLIGHT_HOST_MAC_PAD=generic` makes a plain HID
+  pad instead, without rumble). Virtual HID devices need Apple's
   `com.apple.developer.hid.virtual.device` entitlement; unsigned builds ignore gamepads and
   log a warning.
 
