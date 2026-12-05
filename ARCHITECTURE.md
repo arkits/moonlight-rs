@@ -109,7 +109,10 @@ What is left is almost all hardware: the encoder takes 9 ms (1080p), 14 ms (1440
 (4K, standard mode) per frame, however it is configured, and the paced send spreads a large
 frame over about 2 ms (80 % of 1 Gbps, as Sunshine does). Packetizing and reassembly now cost
 about 1 % of a core on the host and 0.1 % on the client at 4K120 / 150 Mbps; the UDP syscalls
-cost more than that.
+cost more than that. On Linux the host sends each run of 32 packets with one UDP GSO
+`sendmsg` (falling back to `sendmmsg`) and the client reads with `recvmmsg`; on loopback that
+takes sends from 0.48 to 0.11 µs a packet and receives from 0.17 to 0.11 µs
+(`moonlight-bench micro`, `udp/`). macOS and Windows still make one syscall per packet.
 
 Input takes a median 0.3 ms from the client's send call to the host's input thread (it was
 1.2 ms while the host's control thread polled on a 1 ms sleep; it now blocks on the socket).
@@ -118,9 +121,6 @@ Input takes a median 0.3 ms from the client's send call to the host's input thre
 
 - Input the protocol has but neither side implements: touch and pen events, controller motion
   sensors, touchpad, battery state, DualSense LEDs and adaptive triggers.
-- Batched UDP I/O: `sendmmsg` / UDP GSO on the Linux host and `recvmmsg` on Linux clients
-  (macOS has no public equivalent). One syscall per packet is now the largest CPU cost in the
-  transport.
 - Reed-Solomon allows 255 packets per FEC block and the protocol four blocks per frame, so
   parity thins out above ~1.2 MB and stops above ~1.4 MB (1392-byte packets); frames over
   ~5.6 MB don't fit the header and are dropped. Only extreme keyframes get that large.

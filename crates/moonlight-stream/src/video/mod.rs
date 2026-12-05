@@ -177,6 +177,8 @@ fn recv_loop(
     }
     let recv_len = queue.shard_len() + 64 + if cipher.is_some() { 32 } else { 0 };
     let mut enc_buf = vec![0u8; recv_len];
+    // recvmmsg on Linux: one syscall per burst instead of per packet.
+    let mut batch = crate::udp::BatchReceiver::new();
     let started = std::time::Instant::now();
     let mut got_data = false;
     let mut got_frame = false;
@@ -189,7 +191,7 @@ fn recv_loop(
         let mut buf = queue.take_buffer();
         buf.resize(recv_len, 0);
         let n = match &cipher {
-            None => match socket.recv(&mut buf) {
+            None => match batch.recv(&socket, &mut buf) {
                 Ok(n) => n,
                 Err(e)
                     if matches!(
@@ -212,7 +214,7 @@ fn recv_loop(
                     return Err(TerminationReason::ConnectionLost);
                 }
             },
-            Some(c) => match socket.recv(&mut enc_buf) {
+            Some(c) => match batch.recv(&socket, &mut enc_buf) {
                 Ok(n) if n > 32 => {
                     // iv[12] ‖ LE32 frameNumber ‖ tag[16] ‖ ciphertext
                     let (hdr, body) = enc_buf[..n].split_at_mut(32);

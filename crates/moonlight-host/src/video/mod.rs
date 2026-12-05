@@ -176,26 +176,39 @@ fn stream(sock: &UdpSocket, peer: &Mutex<SocketAddr>, params: &StreamParams, lau
 
 /// Send each frame's packets, at most `PACING_BYTES_PER_MS` per millisecond.
 fn send_loop(sock: &UdpSocket, peer: &Mutex<SocketAddr>, blocksize: usize, mut sealer: Option<seal::VideoSealer>, frames: Receiver<Vec<u8>>, spare: Sender<Vec<u8>>, nanos: &AtomicU64) {
+    use moonlight_stream::udp::{BATCH, BatchSender};
     let wire_len = blocksize + if sealer.is_some() { seal::PREFIX_LEN } else { 0 };
     let packets_per_ms = (PACING_BYTES_PER_MS / wire_len).max(1);
-    let mut sealed = Vec::with_capacity(wire_len);
+    // Packets leave in runs of `BATCH`, one syscall each where the OS can batch
+    // (UDP GSO / sendmmsg on Linux), with the pacing sleep between runs.
+    let mut sender = BatchSender::new();
+    let mut logged = false;
+    // Encrypted runs: each packet sealed on its own, then the run sent back to back.
+    let (mut one, mut run_sealed) = (Vec::with_capacity(wire_len), Vec::with_capacity(BATCH * wire_len));
     for packets in frames {
         let started = Instant::now();
         let to = *peer.lock().unwrap();
-        for (i, p) in packets.chunks_exact(blocksize).enumerate() {
-            if i > 0 && i % 32 == 0 {
-                crate::rt::sleep_until(started + Duration::from_micros((i * 1000 / packets_per_ms) as u64));
+        for (r, run) in packets.chunks(BATCH * blocksize).enumerate() {
+            if r > 0 {
+                crate::rt::sleep_until(started + Duration::from_micros((r * BATCH * 1000 / packets_per_ms) as u64));
             }
-            let p = match &mut sealer {
+            let run = match &mut sealer {
                 Some(s) => {
-                    s.seal(p, &mut sealed);
-                    &sealed[..]
+                    run_sealed.clear();
+                    for p in run.chunks_exact(blocksize) {
+                        s.seal(p, &mut one);
+                        run_sealed.extend_from_slice(&one);
+                    }
+                    &run_sealed[..]
                 }
-                None => p,
+                None => run,
             };
-            if let Err(e) = sock.send_to(p, to) {
+            if let Err(e) = sender.send(sock, to, run, wire_len) {
                 tracing::debug!("video send: {e}");
             }
+        }
+        if !std::mem::replace(&mut logged, true) {
+            tracing::info!(gso = sender.uses_gso(), "video send path");
         }
         nanos.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         // Hand the buffer back for the next frame.

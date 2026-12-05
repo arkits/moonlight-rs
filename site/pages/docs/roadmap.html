@@ -22,12 +22,12 @@
     local network by default</li>
   <li>Frames beyond four FEC blocks keep as much parity as Reed-Solomon can still cover, and frames too large
     for the header are dropped instead of sent corrupt</li>
+  <li>Batched UDP I/O on Linux: UDP GSO (or <code>sendmmsg</code>) for host video and <code>recvmmsg</code> on clients</li>
 </ol>
 
 <h2>Next</h2>
 <ul>
   <li>Touch and pen, controller motion sensors, touchpad, battery state, DualSense LEDs and adaptive triggers</li>
-  <li>Batched UDP I/O on Linux: <code>sendmmsg</code> / UDP GSO on the host and <code>recvmmsg</code> on clients</li>
   <li>Reference frame invalidation for AMF, QSV and x264</li>
   <li>Linux zero-copy capture (KMS or PipeWire DMA-BUF) and VAAPI encoding</li>
   <li>Rumble from uinput pads on Linux and from the macOS HID pad</li>
