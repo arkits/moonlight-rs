@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="crates/moonlight-app/assets/icons/tide.svg" alt="moonlight-rs icon" width="128" height="128">
+</p>
+
 # moonlight-rs
 
 A [Moonlight](https://moonlight-stream.org) game-streaming client and a
@@ -16,6 +20,23 @@ host share one implementation. Protocol notes and the roadmap are in
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
 **Website and docs:** https://arkits.github.io/moonlight-rs/
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/client-hosts.png" alt="The Moonlight client listing a host that's ready to pair and an offline one it can wake" width="800">
+</p>
+<p align="center"><em>Client: computers found on the network, with pairing and Wake-on-LAN</em></p>
+
+<p align="center">
+  <img src="docs/screenshots/client-settings.png" alt="Client settings for resolution, frame rate, bitrate, codecs, HDR and frame pacing" width="800">
+</p>
+<p align="center"><em>Client: stream settings</em></p>
+
+<p align="center">
+  <img src="docs/screenshots/host-app.png" alt="The host desktop app showing its address, encoders and the browser client's access code" width="800">
+</p>
+<p align="center"><em>Host: desktop app with detected encoders and the browser client's address and code</em></p>
 
 ## Status
 
