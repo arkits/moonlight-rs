@@ -90,7 +90,7 @@ fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
         .flex_col()
         .gap(px(8.))
         .child(div().px(px(4.)).child(eyebrow(title)))
-        .child(panel().overflow_hidden().flex().flex_col().on_children_prepainted(move |b, _, _| if title == "Wi-Fi" { tracing::info!(?b, "DBG wifi panel rows") }).children(rows.into_iter().enumerate().map(|(i, r)| {
+        .child(panel().overflow_hidden().flex().flex_col().children(rows.into_iter().enumerate().map(|(i, r)| {
             // The first row needs no top hairline.
             if i == 0 { div().mt(px(-1.)).child(r).into_any_element() } else { r }
         })))
@@ -107,11 +107,6 @@ impl MoonlightApp {
         let content = (width - PAD * 2.).max(0.);
         let column = if two_columns { ((content.min(1400.) - COL_GAP) / 2.).max(0.) } else { content.min(820.) };
         STACKED.with(|s| s.set(column < STACK_BELOW));
-        // Debug / screenshots: MOONLIGHT_SCROLL=bottom opens settings scrolled to the end.
-        if std::env::var("MOONLIGHT_SCROLL").as_deref() == Ok("bottom") {
-            self.settings_scroll.scroll_to_bottom();
-            tracing::info!(max = ?self.settings_scroll.max_offset(), viewport = ?self.settings_scroll.bounds(), content = ?self.settings_scroll.bounds_for_item(0), "settings scroll");
-        }
         let s = self.settings.clone();
         let auto_bitrate = StreamConfig::default_bitrate(s.width, s.height, s.fps);
 
@@ -302,7 +297,7 @@ impl MoonlightApp {
         let column_div = || div().flex_1().min_w_0().flex().flex_col().gap(px(22.));
         let left = column_div().child(enter(video, "settings-video", 0)).child(enter(io, "settings-io", 30))
             .when(!cfg!(target_os = "windows"), |el| el.child(enter(appearance, "settings-appearance", 45)));
-        let right = column_div().on_children_prepainted(|b, _, _| tracing::info!(?b, "DBG right column children"))
+        let right = column_div()
             .children(toggles.into_iter().enumerate().map(|(i, p)| enter(p, ("settings-panel", i), 60 + i as u64 * 30)))
             .when(cfg!(target_os = "macos"), |el| el.child(enter(network, "settings-network", 150)));
 
@@ -322,7 +317,7 @@ impl MoonlightApp {
             .child(if two_columns {
                 div().flex_none().w_full().max_w(px(1400.)).flex().items_start().gap(px(COL_GAP)).child(left).child(right)
             } else {
-                div().flex_none().w_full().max_w(px(820.)).flex().flex_col().gap(px(22.)).on_children_prepainted(|b, _, _| tracing::info!(?b, "DBG columns")).child(left).child(right)
+                div().flex_none().w_full().max_w(px(820.)).flex().flex_col().gap(px(22.)).child(left).child(right)
             })
     }
 }
