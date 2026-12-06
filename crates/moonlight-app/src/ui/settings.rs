@@ -51,6 +51,11 @@ thread_local! {
 }
 
 fn row(title: impl Into<SharedString>, hint: impl Into<SharedString>, control: AnyElement) -> AnyElement {
+    row_el(div().font_weight(FontWeight::MEDIUM).child(title.into()).into_any_element(), hint, control)
+}
+
+/// [`row`] with a custom title element (e.g. a label plus a badge).
+fn row_el(title: AnyElement, hint: impl Into<SharedString>, control: AnyElement) -> AnyElement {
     let stacked = STACKED.with(|s| s.get());
     div()
         .flex()
@@ -71,7 +76,7 @@ fn row(title: impl Into<SharedString>, hint: impl Into<SharedString>, control: A
                 .flex()
                 .flex_col()
                 .gap(px(3.))
-                .child(div().font_weight(FontWeight::MEDIUM).child(title.into()))
+                .child(title)
                 .child(div().text_size(px(T_SM)).text_color(c(MUTED)).child(hint.into())),
         )
         .child(div().when(!stacked, |el| el.flex_none()).max_w_full().child(control))
@@ -188,54 +193,54 @@ impl MoonlightApp {
         // AirDrop pause: needs an administrator password, so it gets its own,
         // explicit section and a confirmation before it's turned on.
         let awdl_on = s.pause_awdl;
+        let toggle_awdl = div()
+            .id("toggle-awdl")
+            .cursor_pointer()
+            .child(switch(awdl_on))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if awdl_on {
+                    this.update_settings(|s| s.pause_awdl = false, cx);
+                } else {
+                    this.modal = Some(Modal::ConfirmAwdl);
+                    cx.notify();
+                }
+            }))
+            .into_any_element();
         let network = group(
             "Wi-Fi",
-            vec![div()
-                .px(px(16.))
-                .py(px(14.))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(
+            vec![
+                row_el(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .justify_between()
-                        .gap(px(24.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.))
-                                .child(div().flex().items_center().gap(px(8.)).child(div().font_weight(FontWeight::MEDIUM).child("Pause AirDrop while streaming")).child(badge("Needs admin password", WARN)))
-                                .child(div().text_size(px(T_SM)).text_color(c(MUTED)).child(
-                                    "AirDrop, Handoff and Universal Control make your Mac's Wi-Fi leave the network for ~100 ms about twice a second, which shows up as stutter.",
-                                )),
-                        )
-                        .child(div().id("toggle-awdl").cursor_pointer().child(switch(awdl_on)).on_click(cx.listener(move |this, _, _, cx| {
-                            if awdl_on {
-                                this.update_settings(|s| s.pause_awdl = false, cx);
-                            } else {
-                                this.modal = Some(Modal::ConfirmAwdl);
-                                cx.notify();
-                            }
-                        }))),
-                )
-                .child(
-                    div()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(px(R_MD))
-                        .bg(c(BG))
-                        .border_1()
-                        .border_color(line())
-                        .text_size(px(T_SM))
-                        .text_color(c(MUTED))
-                        .child("Pausing them requires root (sudo): macOS asks for your administrator password each time a stream starts. They come back when the stream ends."),
-                )
-                .into_any_element()]
-            .into_iter()
-            .collect(),
+                        .gap(px(8.))
+                        .child(div().font_weight(FontWeight::MEDIUM).child("Pause AirDrop while streaming"))
+                        .child(badge("Needs admin password", WARN))
+                        .into_any_element(),
+                    "AirDrop, Handoff and Universal Control make your Mac's Wi-Fi leave the network for ~100 ms about twice a second, which shows up as stutter.",
+                    toggle_awdl,
+                ),
+                // A full-width note under the row. w_full gives the text a definite
+                // width to measure against, so the panel's height matches what's drawn.
+                div()
+                    .px(px(16.))
+                    .pb(px(14.))
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(px(R_MD))
+                            .bg(ca(0x000000, 0.25))
+                            .border_1()
+                            .border_color(line())
+                            .text_size(px(T_SM))
+                            .text_color(c(MUTED))
+                            .child("Pausing them requires root (sudo): macOS asks for your administrator password each time a stream starts. They come back when the stream ends."),
+                    )
+                    .into_any_element(),
+            ],
         );
 
         // App icon picker. Windows has no API for it here, so it's hidden there.
@@ -300,14 +305,19 @@ impl MoonlightApp {
             .id("settings-scroll")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.settings_scroll)
             .px(px(PAD))
             .py(px(20.))
+            // Column + items_center (not a centred row): in a row the content is
+            // stretched to the viewport height, so it never overflows and can't scroll.
+            // flex_none: don't let the content shrink to the viewport either.
             .flex()
-            .justify_center()
+            .flex_col()
+            .items_center()
             .child(if two_columns {
-                div().w_full().max_w(px(1400.)).flex().items_start().gap(px(COL_GAP)).child(left).child(right)
+                div().flex_none().w_full().max_w(px(1400.)).flex().items_start().gap(px(COL_GAP)).child(left).child(right)
             } else {
-                div().w_full().max_w(px(820.)).flex().flex_col().gap(px(22.)).child(left).child(right)
+                div().flex_none().w_full().max_w(px(820.)).flex().flex_col().gap(px(22.)).child(left).child(right)
             })
     }
 }

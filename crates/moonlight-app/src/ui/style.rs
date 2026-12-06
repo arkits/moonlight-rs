@@ -16,7 +16,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, div, point, px, rgb,
+    Styled, div, linear_color_stop, linear_gradient, point, px, rgb,
 };
 
 // Tokens ---------------------------------------------------------------------
@@ -59,6 +59,7 @@ pub const T_XL: f32 = 28.;
 pub const R_SM: f32 = 6.;
 pub const R_MD: f32 = 8.;
 pub const R_LG: f32 = 12.;
+pub const R_XL: f32 = 16.;
 
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
@@ -125,22 +126,54 @@ pub fn install(cx: &mut App) {
 
 // Surfaces -------------------------------------------------------------------
 
-/// A panel / card: flat surface, hairline border.
+/// A panel: the same lit-edge card surface, for grouped content.
 pub fn panel() -> gpui::Div {
-    div().bg(c(SURFACE)).border_1().border_color(line()).rounded(px(R_LG))
+    card()
 }
 
-/// Shadow for floating layers only (modal, toast, toolbar).
-pub fn float_shadow() -> Vec<BoxShadow> {
+/// Raycast-style card: a faint diagonal gradient, a hairline border, a lit top
+/// edge (inset highlight) and a soft drop shadow so it sits just above the page.
+pub fn card() -> gpui::Div {
+    div()
+        .bg(linear_gradient(137., linear_color_stop(c(0x18181b), 0.05), linear_color_stop(c(0x111113), 0.76)))
+        .border_1()
+        .border_color(ca(0xffffff, 0.08))
+        .rounded(px(R_XL))
+        .shadow(card_shadow())
+}
+
+pub fn card_shadow() -> Vec<BoxShadow> {
     vec![
-        BoxShadow { color: ca(0x000000, 0.45), offset: point(px(0.), px(12.)), blur_radius: px(32.), spread_radius: px(-6.), inset: false },
-        BoxShadow { color: ca(0xffffff, 0.06), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
+        // Lit top edge.
+        BoxShadow { color: ca(0xffffff, 0.07), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
+        // Lift.
+        BoxShadow { color: ca(0x000000, 0.35), offset: point(px(0.), px(8.)), blur_radius: px(24.), spread_radius: px(-8.), inset: false },
     ]
 }
 
-/// A floating layer.
+/// Card hover: a touch brighter surface and border.
+pub fn card_hover(s: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    s.bg(linear_gradient(137., linear_color_stop(c(0x1e1e22), 0.05), linear_color_stop(c(0x141416), 0.76))).border_color(ca(0xffffff, 0.14))
+}
+
+/// Shadow for floating layers only (modal, toast, toolbar): lit top edge plus
+/// a deep, soft drop.
+pub fn float_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow { color: ca(0xffffff, 0.09), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
+        BoxShadow { color: ca(0x000000, 0.55), offset: point(px(0.), px(16.)), blur_radius: px(40.), spread_radius: px(-8.), inset: false },
+        BoxShadow { color: ca(0x000000, 0.35), offset: point(px(0.), px(2.)), blur_radius: px(6.), spread_radius: px(0.), inset: false },
+    ]
+}
+
+/// A floating layer: a lighter take on the card gradient so it reads above cards.
 pub fn floating() -> gpui::Div {
-    div().bg(c(SURFACE_2)).border_1().border_color(line_strong()).rounded(px(R_LG)).shadow(float_shadow())
+    div()
+        .bg(linear_gradient(137., linear_color_stop(c(0x222226), 0.0), linear_color_stop(c(0x18181b), 0.8)))
+        .border_1()
+        .border_color(ca(0xffffff, 0.1))
+        .rounded(px(R_XL))
+        .shadow(float_shadow())
 }
 
 /// Keyboard / controller focus: a crisp 2 px accent ring.

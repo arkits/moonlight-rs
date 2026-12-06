@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder;
 use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 use gpuikit::elements::text_field::text_field;
 
@@ -77,6 +78,52 @@ impl MoonlightApp {
                 ]))
                 .into_any_element(),
 
+            Modal::HostOptions { uuid } => {
+                let uuid = uuid.clone();
+                let host = self.host(&uuid)?;
+                let address = host.addresses().first().map(|a| a.host.clone()).unwrap_or_default();
+                let paired = host.saved.server_cert_pem.is_some();
+                let (unpair_uuid, remove_uuid) = (uuid.clone(), uuid);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(title(host.saved.name.clone(), T_LG))
+                    .child(div().text_size(px(T_SM)).text_color(c(MUTED)).font_family(MONO).truncate().child(address))
+                    .child(caption(if paired {
+                        "Unpairing revokes this device's access; you'll need a new PIN to stream again. Removing also forgets the computer."
+                    } else {
+                        "Removing forgets this computer. It will reappear if it's found on the network again."
+                    }))
+                    .child(
+                        div()
+                            .pt(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(btn("opt-remove", "Remove", Tone::Danger).on_click(cx.listener(move |this, _, _, cx| {
+                                this.modal = None;
+                                this.remove_host(&remove_uuid, cx);
+                            })))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .when(paired, |el| {
+                                        el.child(btn("opt-unpair", "Unpair", Tone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                                            this.modal = None;
+                                            this.unpair(&unpair_uuid, cx);
+                                        })))
+                                    })
+                                    .child(btn("opt-done", "Done", Tone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                                        this.modal = None;
+                                        cx.notify();
+                                    }))),
+                            ),
+                    )
+                    .into_any_element()
+            }
+
             Modal::Busy { message } => div().flex().items_center().gap(px(10.)).child(dot("busy", ACCENT, true)).child(div().child(message.clone())).into_any_element(),
         };
 
@@ -88,10 +135,11 @@ impl MoonlightApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(ca(0x000000, 0.5))
+                .p(px(16.))
+                .bg(ca(0x000000, 0.6))
                 // Swallow clicks so they don't reach the page underneath.
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(enter(floating().w(px(440.)).p(px(20.)).child(content), "modal-enter", 0))
+                .child(enter(floating().w(px(440.)).max_w_full().p(px(24.)).child(content), "modal-enter", 0))
                 .into_any_element(),
         )
     }

@@ -49,22 +49,63 @@ impl Render for MoonlightApp {
             .when_some(self.banner.clone(), |el, banner| {
                 let tone = if banner.is_error { DANGER } else { OK };
                 el.child(
-                    div().absolute().bottom(px(52.)).left_0().right_0().flex().justify_center().child(enter(
+                    div().absolute().bottom(px(54.)).left_0().right_0().px(px(16.)).flex().justify_center().child(enter(
                         floating()
                             .id("toast")
-                            .max_w(px(560.))
-                            .pl(px(14.))
-                            .pr(px(6.))
-                            .py(px(6.))
+                            .w(px(440.))
+                            .max_w_full()
+                            .pl(px(12.))
+                            .pr(px(8.))
+                            .py(px(10.))
                             .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(dot("toast-dot", tone, false))
-                            .child(div().flex_1().text_size(px(T_BASE)).child(banner.message))
-                            .child(btn("dismiss-banner", "Dismiss", Tone::Ghost).on_click(cx.listener(|this, _, _, cx| {
-                                this.banner = None;
-                                cx.notify();
-                            }))),
+                            .items_start()
+                            .gap(px(12.))
+                            // Tone glyph in a tinted circle.
+                            .child(
+                                div()
+                                    .mt(px(1.))
+                                    .size(px(20.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(ca(tone, 0.16))
+                                    .border_1()
+                                    .border_color(ca(tone, 0.35))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(T_XS))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(tone))
+                                    .map(|el| if banner.is_error { el.child("!") } else { el.child(div().size(px(6.)).rounded_full().bg(c(tone))) }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(div().text_size(px(T_BASE)).font_weight(FontWeight::MEDIUM).child(banner.title))
+                                    .when_some(banner.detail, |el, d| el.child(div().text_size(px(T_SM)).text_color(c(MUTED)).child(d))),
+                            )
+                            .child(
+                                div()
+                                    .id("dismiss-banner")
+                                    .size(px(22.))
+                                    .flex_none()
+                                    .rounded(px(R_SM))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(c(DIM))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(ca(0xffffff, 0.08)).text_color(c(TEXT)))
+                                    .child("×")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.banner = None;
+                                        cx.notify();
+                                    })),
+                            ),
                         "toast-enter",
                         0,
                     )),
