@@ -56,7 +56,7 @@ NAV = [
 
 GITHUB_ICON = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>'
 
-LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><defs><mask id="moon-m"><rect width="32" height="32" fill="#fff"/><circle cx="21" cy="11" r="10" fill="#000"/></mask></defs><circle cx="15" cy="17" r="11" fill="#f2b45c" mask="url(#moon-m)"/></svg>'
+LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="tide-s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#151a46"/><stop offset=".72" stop-color="#5a3c86"/><stop offset="1" stop-color="#c76a8a"/></linearGradient><radialGradient id="tide-m" cx=".4" cy=".35" r=".7"><stop offset="0" stop-color="#fffaf0"/><stop offset="1" stop-color="#ffd38a"/></radialGradient></defs><rect width="32" height="32" rx="8" fill="url(#tide-s)"/><path d="M0 18h32v6a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8z" fill="#120e33"/><circle cx="16" cy="12.5" r="5.5" fill="url(#tide-m)"/><g fill="#ffe3b0"><rect x="11.5" y="20.5" width="9" height="1.6" rx=".8"/><rect x="13.5" y="23.4" width="6" height="1.6" rx=".8" opacity=".7"/><rect x="14.5" y="26.3" width="3.5" height="1.6" rx=".8" opacity=".45"/></g></svg>'
 
 
 def shell(*, root, path, title, description, body, current, body_class="", head_extra="", jsonld=None, index=True):
@@ -92,7 +92,7 @@ def shell(*, root, path, title, description, body, current, body_class="", head_
 <title>{html.escape(title)}</title>
 <meta name="description" content="{html.escape(description)}">
 {meta}
-<meta name="theme-color" content="#0d0d0f">
+<meta name="theme-color" content="#0b0a1f">
 <link rel="icon" href="{root}assets/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{root}assets/apple-touch-icon.png">
 {head_extra}<link rel="preload" href="{root}assets/fonts/InstrumentSans-Regular.woff2" as="font" type="font/woff2" crossorigin>

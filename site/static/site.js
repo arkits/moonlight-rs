@@ -98,10 +98,10 @@
   const out = Object.fromEntries([...root.querySelectorAll("[data-k]")].map((b) => [b.dataset.k, b]));
   const css = getComputedStyle(document.documentElement);
   const C = {
-    accent: css.getPropertyValue("--accent").trim() || "#f2b45c",
-    text: css.getPropertyValue("--text").trim() || "#ececef",
-    danger: css.getPropertyValue("--danger").trim() || "#ef6b6b",
-    dim: css.getPropertyValue("--dim").trim() || "#66666e",
+    accent: css.getPropertyValue("--accent").trim() || "#ffd38a",
+    text: css.getPropertyValue("--text").trim() || "#f3eff9",
+    danger: css.getPropertyValue("--danger").trim() || "#ff6f86",
+    dim: css.getPropertyValue("--dim").trim() || "#8d87b0",
   };
   const ROWS = 8, PARITY = 2, CELL = 7, GAP = 3, STEP = CELL + GAP;
   const Z = { fec: 0.2, wire0: 0.38, wire1: 0.7, reasm: 0.72 };
@@ -179,7 +179,7 @@
   function draw() {
     ctx.clearRect(0, 0, W, H);
     // Zone boundaries.
-    ctx.strokeStyle = "rgba(255,255,255,0.12)"; ctx.setLineDash([3, 5]); ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(196,184,255,0.16)"; ctx.setLineDash([3, 5]); ctx.lineWidth = 1;
     for (const z of [Z.wire0, Z.wire1]) { ctx.beginPath(); ctx.moveTo(Math.round(z * W) + 0.5, 34); ctx.lineTo(Math.round(z * W) + 0.5, H); ctx.stroke(); }
     ctx.setLineDash([]);
     // Static on the wire.

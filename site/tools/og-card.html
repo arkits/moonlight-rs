@@ -3,51 +3,108 @@
      Render with: python3 -m http.server -d site, then
      chrome --headless=new --force-prefers-reduced-motion --hide-scrollbars --window-size=1200,630 --screenshot=site/static/og.png http://localhost:8000/tools/og-card.html
      chrome --headless=new --hide-scrollbars --window-size=600,600 --screenshot=icon.png "http://localhost:8000/tools/og-card.html?icon"
-     then crop icon.png to its top-left 180x180 (headless Chrome won't open a window that small). -->
+     then crop icon.png to its top-left 180x180 (headless Chrome won't open a window that small).
+     The icon is crates/moonlight-app/assets/icons/tide.svg, full-bleed (iOS applies its own mask). -->
 <html><head><meta charset="utf-8">
 <link rel="stylesheet" href="../static/style.css">
 <style>
   html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; background: var(--bg); }
-  .card { position: relative; width: 1200px; height: 630px; isolation: isolate; overflow: hidden; }
-  .card .graticule { position: absolute; inset: 0; z-index: -2; mask-image: radial-gradient(ellipse 90% 90% at 75% 35%, #000 20%, transparent 80%); -webkit-mask-image: radial-gradient(ellipse 90% 90% at 75% 35%, #000 20%, transparent 80%); }
-  .card .moon { width: 500px; right: -100px; top: -40px; animation: none; }
-  .card .moon::after { animation: none; }
+  .card { position: relative; width: 1200px; height: 630px; isolation: isolate; overflow: hidden; background: var(--sky); }
+  .card .sea { position: absolute; left: 0; right: 0; bottom: 0; height: 150px; background: var(--sea); border-top: 1px solid rgba(255,217,168,0.35); z-index: -1; }
+  .card .moon { --moon-d: 270px; right: 110px; bottom: 190px; animation: none; }
+  .card .moon::before { bottom: -40px; }
+  .card .stars { animation: none; }
+  .card .refl { position: absolute; right: 155px; bottom: 30px; width: 180px; display: flex; flex-direction: column; gap: 11px; }
+  .card .refl i { display: block; height: 9px; border-radius: 6px; background: linear-gradient(90deg, rgba(255,211,138,0), rgba(255,242,214,0.6), rgba(255,211,138,0)); }
+  .card .refl i:nth-child(1) { width: 80%; margin-left: 10%; } .card .refl i:nth-child(2) { width: 56%; margin-left: 28%; opacity: .7; }
+  .card .refl i:nth-child(3) { width: 70%; margin-left: 8%; opacity: .5; } .card .refl i:nth-child(4) { width: 36%; margin-left: 34%; opacity: .32; }
   .headline { position: absolute; left: 72px; top: 96px; }
   .tally { font-size: 17px; }
   h1 { font: 600 96px/0.92 var(--font); letter-spacing: -0.05em; margin: 30px 0 0; color: var(--text); }
-  h1 em { font-family: var(--serif); font-style: italic; font-weight: 400; color: var(--accent); letter-spacing: -0.02em; font-size: 1.08em; }
-  .foot { position: absolute; left: 72px; right: 72px; bottom: 52px; display: flex; justify-content: space-between; align-items: center; font: 400 20px var(--mono); color: var(--muted); }
+  h1 em { font-family: var(--serif); font-style: italic; font-weight: 400; color: var(--accent); background: linear-gradient(180deg, var(--accent-hi) 10%, var(--accent) 60%, #f0a98a); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; padding-right: .05em; letter-spacing: -0.02em; font-size: 1.08em; }
+  .foot { position: absolute; left: 72px; right: 72px; bottom: 56px; display: flex; justify-content: flex-start; gap: 28px; align-items: center; font: 400 20px var(--mono); color: var(--muted); }
   .foot .brand { font: 600 26px var(--font); color: var(--text); gap: 12px; }
   .foot .brand svg { width: 30px; height: 30px; }
-  .foot .brand .rs { font: inherit; color: var(--dim); }
+  .foot .brand > span { font: 600 26px var(--font); letter-spacing: -0.01em; }
+  .foot .brand .rs { font: inherit; color: inherit; }
   /* icon variant */
-  html.icon, html.icon body { width: 180px; height: 180px; }
+  html.icon, html.icon body { width: 180px; height: 180px; background: #151a46; }
   .icon .card { display: none; }
   .ic { display: none; }
   .icon .ic { display: block; }
 </style></head>
 <body>
 <div class="card">
-  <div class="graticule"></div>
-  <div class="moon"></div>
+  <div class="stars"></div>
+  <div class="moon" style="width:270px"></div>
+  <div class="sea"><div class="refl"><i></i><i></i><i></i><i></i></div></div>
   <div class="headline">
     <div class="tally"><span class="lamp" style="animation:none"></span>GameStream, reimplemented <span class="sep">/</span> Rust</div>
     <h1>Game streaming,<br><em>both ends,</em><br>in Rust.</h1>
   </div>
   <div class="foot">
-    <span class="brand"><svg viewBox="0 0 32 32"><defs><mask id="m"><rect width="32" height="32" fill="#fff"/><circle cx="21" cy="11" r="10" fill="#000"/></mask></defs><circle cx="15" cy="17" r="11" fill="#f2b45c" mask="url(#m)"/></svg>moonlight<span class="rs">-rs</span></span>
-    <span>Moonlight client · Sunshine-compatible host</span>
+    <span class="brand"><svg viewBox="0 0 32 32"><defs><linearGradient id="os" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#151a46"/><stop offset=".72" stop-color="#5a3c86"/><stop offset="1" stop-color="#c76a8a"/></linearGradient><radialGradient id="om" cx=".4" cy=".35" r=".7"><stop offset="0" stop-color="#fffaf0"/><stop offset="1" stop-color="#ffd38a"/></radialGradient></defs><rect width="32" height="32" rx="8" fill="url(#os)"/><path d="M0 18h32v6a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8z" fill="#120e33"/><circle cx="16" cy="12.5" r="5.5" fill="url(#om)"/><g fill="#ffe3b0"><rect x="11.5" y="20.5" width="9" height="1.6" rx=".8"/><rect x="13.5" y="23.4" width="6" height="1.6" rx=".8" opacity=".7"/><rect x="14.5" y="26.3" width="3.5" height="1.6" rx=".8" opacity=".45"/></g></svg><span>moonlight<span class="rs">-rs</span></span></span>
+    <span style="color:var(--dim)">/</span><span>Moonlight client · Sunshine-compatible host</span>
   </div>
 </div>
-<svg class="ic" width="180" height="180" viewBox="0 0 180 180">
-  <defs>
-    <pattern id="scan" width="180" height="7" patternUnits="userSpaceOnUse"><rect width="180" height="3.2" fill="#f2b45c"/></pattern>
-    <mask id="cres"><rect width="180" height="180" fill="#000"/><circle cx="88" cy="96" r="58" fill="#fff"/><circle cx="118" cy="66" r="50" fill="#000"/></mask>
-    <radialGradient id="glow"><stop offset="0" stop-color="#f2b45c" stop-opacity=".22"/><stop offset="1" stop-color="#f2b45c" stop-opacity="0"/></radialGradient>
-  </defs>
-  <rect width="180" height="180" fill="#0d0d0f"/>
-  <circle cx="88" cy="96" r="86" fill="url(#glow)"/>
-  <rect width="180" height="180" fill="url(#scan)" mask="url(#cres)"/>
+<svg class="ic" width="180" height="180" viewBox="100 100 824 824">
+<title>Tide</title>
+<defs>
+  
+  <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+    <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+    <feOffset dy="12"/>
+    <feComponentTransfer><feFuncA type="linear" slope="0.32"/></feComponentTransfer>
+    <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#fff" stop-opacity="0.22"/>
+    <stop offset="0.45" stop-color="#fff" stop-opacity="0.04"/>
+    <stop offset="1" stop-color="#fff" stop-opacity="0.099"/>
+  </linearGradient>
+  <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="28"/></filter>
+  <filter id="softer" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="60"/></filter>
+  <filter id="tiny" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
+
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#151a46"/><stop offset="0.75" stop-color="#5a3c86"/><stop offset="1" stop-color="#c76a8a"/>
+  </linearGradient>
+  <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#1a1440"/><stop offset="1" stop-color="#07061a"/>
+  </linearGradient>
+  <radialGradient id="moon" cx="0.4" cy="0.35" r="0.7">
+    <stop offset="0" stop-color="#fffaf0"/><stop offset="1" stop-color="#ffd38a"/>
+  </radialGradient>
+  <linearGradient id="refl" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#ffd38a" stop-opacity="0.3"/><stop offset="0.5" stop-color="#fff2d6"/><stop offset="1" stop-color="#ffd38a" stop-opacity="0.3"/>
+  </linearGradient>
+
+</defs>
+
+<g>
+
+  <rect width="1024" height="580" fill="url(#sky)"/>
+  <rect y="572" width="1024" height="452" fill="url(#sea)"/>
+  <circle cx="235.8" cy="424.6" r="1.4" fill="#fff" opacity="0.58"/>
+<circle cx="816.3" cy="157.5" r="3.0" fill="#fff" opacity="0.65"/>
+<circle cx="161.2" cy="258.9" r="3.4" fill="#fff" opacity="0.54"/>
+<circle cx="683.9" cy="183.4" r="2.1" fill="#fff" opacity="0.32"/>
+<circle cx="207.7" cy="229.0" r="3.3" fill="#fff" opacity="0.72"/>
+<circle cx="452.2" cy="159.8" r="2.1" fill="#fff" opacity="0.39"/>
+<circle cx="282.4" cy="431.4" r="3.9" fill="#fff" opacity="0.29"/>
+<circle cx="147.9" cy="274.4" r="3.9" fill="#fff" opacity="0.32"/>
+<circle cx="586.0" cy="171.2" r="3.0" fill="#fff" opacity="0.83"/>
+<circle cx="285.1" cy="132.8" r="1.6" fill="#fff" opacity="0.60"/>
+<circle cx="143.3" cy="158.8" r="2.8" fill="#fff" opacity="0.85"/>
+<circle cx="618.0" cy="161.8" r="3.0" fill="#fff" opacity="0.36"/>
+<circle cx="171.4" cy="318.7" r="3.1" fill="#fff" opacity="0.35"/>
+  <circle cx="512" cy="400" r="200" fill="#ffc98a" opacity="0.5" filter="url(#softer)"/>
+  <circle cx="512" cy="400" r="138" fill="url(#moon)"/>
+  <rect y="570" width="1024" height="4" fill="#ffd9a8" opacity="0.35"/>
+  <rect x="427.2" y="600" width="150" height="16" rx="8" fill="url(#refl)" opacity="1.0"/><rect x="470.6" y="636" width="116" height="16" rx="8" fill="url(#refl)" opacity="0.85"/><rect x="410.5" y="672" width="176" height="16" rx="8" fill="url(#refl)" opacity="0.7"/><rect x="473.4" y="708" width="92" height="16" rx="8" fill="url(#refl)" opacity="0.6"/><rect x="431.1" y="744" width="132" height="16" rx="8" fill="url(#refl)" opacity="0.45"/><rect x="470.9" y="780" width="64" height="16" rx="8" fill="url(#refl)" opacity="0.35"/><rect x="480.0" y="816" width="100" height="16" rx="8" fill="url(#refl)" opacity="0.25"/>
+
+</g>
+
 </svg>
 <script>if (location.search.includes("icon")) document.documentElement.classList.add("icon");</script>
 </body></html>
