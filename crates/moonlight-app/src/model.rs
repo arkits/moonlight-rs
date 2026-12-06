@@ -22,6 +22,8 @@ pub struct HostEntry {
     pub info: Option<ServerInfo>,
     pub apps: Vec<App>,
     pub apps_loading: bool,
+    /// Why the last app-list request failed (shown on the library page).
+    pub apps_error: Option<String>,
     pub box_art: HashMap<u32, Arc<gpui::Image>>,
     pub poll_in_flight: bool,
 }
@@ -34,6 +36,7 @@ impl HostEntry {
             info: None,
             apps: Vec::new(),
             apps_loading: false,
+            apps_error: None,
             box_art: HashMap::new(),
             poll_in_flight: false,
         }

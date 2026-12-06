@@ -58,12 +58,46 @@ pub enum Modal {
     },
     /// Explain the admin-password requirement before enabling the AWDL pause.
     ConfirmAwdl,
+    /// Less common per-computer actions (unpair, remove), kept off the card.
+    HostOptions {
+        uuid: String,
+    },
 }
 
 #[derive(Clone)]
 pub struct Banner {
-    pub message: SharedString,
+    /// Short headline ("Could not load apps").
+    pub title: SharedString,
+    /// The underlying cause, if any ("network error: connection refused").
+    pub detail: Option<SharedString>,
     pub is_error: bool,
+}
+
+impl Banner {
+    /// Split `"Headline: cause"` into title and detail, and drop request URLs
+    /// (they carry pairing IDs and are noise to anyone but a developer).
+    fn new(message: &str, is_error: bool) -> Self {
+        let tidy = tidy_error(message);
+        let (title, detail) = match tidy.split_once(": ") {
+            Some((t, d)) => (t.to_owned(), Some(d.to_owned())),
+            None => (tidy, None),
+        };
+        Banner {
+            title: title.into(),
+            detail: detail.map(Into::into),
+            is_error,
+        }
+    }
+}
+
+/// Remove `(https://…)` / `for url (…)` fragments from an error string.
+pub fn tidy_error(message: &str) -> String {
+    let mut out = message.replace(" for url (", " (");
+    while let Some(start) = out.find("(http") {
+        let end = out[start..].find(')').map_or(out.len(), |e| start + e + 1);
+        out.replace_range(start..end, "");
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub struct MoonlightApp {
@@ -74,6 +108,8 @@ pub struct MoonlightApp {
     pub(crate) screen: Screen,
     pub(crate) modal: Option<Modal>,
     pub(crate) banner: Option<Banner>,
+    pub(crate) banner_seq: u64,
+    pub(crate) settings_scroll: gpui::ScrollHandle,
     /// Focus target for the non-stream screens, so menu actions always have a dispatch path.
     pub(crate) root_focus: gpui::FocusHandle,
     /// The last app launched (for automatic reconnects) and how many we've tried.
@@ -128,6 +164,8 @@ impl MoonlightApp {
             screen: Screen::Hosts,
             modal: None,
             banner: None,
+            banner_seq: 0,
+            settings_scroll: gpui::ScrollHandle::new(),
             root_focus: cx.focus_handle(),
             last_launch: None,
             reconnects: 0,
@@ -200,18 +238,29 @@ impl MoonlightApp {
     pub(crate) fn error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         let message = message.into();
         tracing::warn!("{message}");
-        self.banner = Some(Banner {
-            message,
-            is_error: true,
-        });
-        cx.notify();
+        self.show_banner(Banner::new(&message, true), cx);
     }
 
     pub(crate) fn info(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.banner = Some(Banner {
-            message: message.into(),
-            is_error: false,
-        });
+        self.show_banner(Banner::new(&message.into(), false), cx);
+    }
+
+    /// Show a toast and dismiss it after a while (longer for errors), unless a
+    /// newer one has replaced it.
+    fn show_banner(&mut self, banner: Banner, cx: &mut Context<Self>) {
+        let ttl = Duration::from_secs(if banner.is_error { 8 } else { 4 });
+        self.banner = Some(banner);
+        self.banner_seq = self.banner_seq.wrapping_add(1);
+        let seq = self.banner_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ttl).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.banner_seq == seq && this.banner.take().is_some() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -588,6 +637,7 @@ impl MoonlightApp {
             return;
         }
         entry.apps_loading = true;
+        entry.apps_error = None;
         let uuid = uuid.to_owned();
         cx.spawn(async move |this, cx| {
             let http2 = http.clone();
@@ -605,8 +655,10 @@ impl MoonlightApp {
                         }
                         Err(e) => {
                             let unauthorized = e.is_unauthorized();
-                            this.error(format!("Could not load apps: {e}"), cx);
+                            tracing::warn!("could not load apps: {e}");
+                            entry.apps_error = Some(tidy_error(&e.to_string()));
                             if unauthorized {
+                                this.error("This computer no longer recognises this device: pair again to stream", cx);
                                 this.unpair(&uuid, cx);
                             }
                             None
@@ -1323,5 +1375,19 @@ fn decoder_formats() -> moonlight_client::common::stream_config::VideoFormats {
     #[cfg(not(target_os = "macos"))]
     {
         moonlight_stream::decoder::ffmpeg::FfmpegDecoder::supported_formats()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tidy_error;
+
+    #[test]
+    fn tidy_error_strips_request_urls() {
+        assert_eq!(
+            tidy_error("network error: error sending request for url (https://10.0.0.175:47984/applist?uniqueid=7ADC&uuid=75fc)"),
+            "network error: error sending request"
+        );
+        assert_eq!(tidy_error("plain message"), "plain message");
     }
 }

@@ -1,5 +1,5 @@
 use gpui::prelude::FluentBuilder;
-use gpui::{Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, div, img, px};
+use gpui::{Context, linear_color_stop, linear_gradient, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, div, img, px};
 
 use super::style::*;
 use crate::app::MoonlightApp;
@@ -24,14 +24,59 @@ impl MoonlightApp {
 
         if host.apps.is_empty() {
             let loading = host.apps_loading;
+            let name = host.saved.name.clone();
+            let error = host.apps_error.clone();
+            let retry_uuid = uuid.to_owned();
+            let (heading, body) = match (&error, loading) {
+                (_, true) => (format!("Loading {name}'s library…"), "Asking the computer which apps it can stream.".to_string()),
+                (Some(_), false) => (format!("Couldn't reach {name}"), "Make sure it's awake and on this network, then try again.".to_string()),
+                (None, false) => ("No apps yet".to_string(), format!("Add games or apps in Sunshine or Moonlight Host on {name}, then refresh.")),
+            };
             return div()
                 .size_full()
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(8.))
-                .child(status("apps-loading", if loading { "Loading library" } else { "No apps on this computer" }, MUTED, loading))
+                .p(px(PAD))
+                .child(enter(
+                    card()
+                        .w(px(420.))
+                        .max_w_full()
+                        .p(px(28.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(div().pb(px(6.)).child(monitor_icon(36., if error.is_some() { c(DIM) } else { c(MUTED) })))
+                        .child(div().text_size(px(T_LG)).font_weight(FontWeight::MEDIUM).text_center().child(heading))
+                        .child(div().text_size(px(T_BASE)).text_color(c(MUTED)).text_center().line_height(px(20.)).child(body))
+                        .when_some(error, |el, e| {
+                            el.child(
+                                div()
+                                    .mt(px(4.))
+                                    .w_full()
+                                    .px(px(10.))
+                                    .py(px(8.))
+                                    .rounded(px(R_MD))
+                                    .bg(ca(0x000000, 0.25))
+                                    .border_1()
+                                    .border_color(line())
+                                    .font_family(MONO)
+                                    .text_size(px(T_XS))
+                                    .text_color(c(DIM))
+                                    .child(e),
+                            )
+                        })
+                        .when(loading, |el| el.child(div().pt(px(4.)).child(status("apps-loading", "Loading", MUTED, true))))
+                        .when(!loading, |el| {
+                            el.child(div().pt(px(8.)).child(btn("apps-retry", "Try again", Tone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                                this.load_apps(&retry_uuid, cx);
+                                cx.notify();
+                            }))))
+                        }),
+                    "apps-empty",
+                    0,
+                ))
                 .into_any_element();
         }
 
@@ -43,8 +88,8 @@ impl MoonlightApp {
         let (play_uuid, quit_uuid) = (uuid.to_owned(), uuid.to_owned());
         let play_app = hero_app.clone();
 
-        let hero = panel()
-            .p(px(16.))
+        let hero = card()
+            .p(px(20.))
             .flex()
             .gap(px(20.))
             .child(
@@ -52,11 +97,12 @@ impl MoonlightApp {
                     .w(px(ART_W))
                     .h(px(ART_H))
                     .flex_none()
-                    .rounded(px(R_MD))
+                    .rounded(px(R_LG))
                     .overflow_hidden()
                     .bg(c(SURFACE_2))
                     .border_1()
-                    .border_color(line())
+                    .border_color(ca(0xffffff, 0.1))
+                    .shadow(card_shadow())
                     .map(|el| match hero_art {
                         Some(art) => el.child(img(art).size_full().object_fit(ObjectFit::Cover)),
                         None => el.flex().items_center().justify_center().p(px(10.)).text_color(c(MUTED)).child(hero_app.title.clone()),
@@ -112,16 +158,22 @@ impl MoonlightApp {
                             .relative()
                             .w(px(ART_W))
                             .h(px(ART_H))
-                            .rounded(px(R_MD))
+                            .rounded(px(R_LG))
                             .overflow_hidden()
-                            .bg(c(SURFACE_2))
+                            .bg(linear_gradient(137., linear_color_stop(c(0x1c1c20), 0.05), linear_color_stop(c(0x121214), 0.76)))
                             .border_1()
-                            .border_color(line())
-                            .when(focused == Some(ix), |el| el.shadow(focus_ring()))
-                            .hover(|s| s.border_color(ca(0xffffff, 0.3)))
+                            .border_color(ca(0xffffff, 0.08))
+                            .shadow({
+                                let mut s = card_shadow();
+                                if focused == Some(ix) {
+                                    s.extend(focus_ring());
+                                }
+                                s
+                            })
+                            .hover(|s| s.border_color(ca(0xffffff, 0.22)))
                             .map(|el| match art {
                                 Some(image) => el.child(img(image).size_full().object_fit(ObjectFit::Cover)),
-                                None => el.flex().items_center().justify_center().p(px(10.)).child(div().text_color(c(MUTED)).font_weight(FontWeight::MEDIUM).child(app.title.clone())),
+                                None => el.flex().items_center().justify_center().p(px(12.)).child(div().text_center().text_color(c(MUTED)).font_weight(FontWeight::MEDIUM).child(app.title.clone())),
                             })
                             .when(is_running, |el| el.child(div().absolute().top(px(8.)).left(px(8.)).child(badge("Running", OK)))),
                     )
